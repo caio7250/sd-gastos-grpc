@@ -162,8 +162,15 @@ client/                  cliente de terminal
 web/                     frontend React
 build/                   um Dockerfile por serviço, multi-stage
 infra/                   deploy, esquema do banco e verificação
-docs/                    relatório e roteiro da apresentação
+docs/                    relatório, slides e roteiros
 ```
+
+| Documento | Para quê |
+|---|---|
+| [`docs/SISTEMA.md`](docs/SISTEMA.md) | o sistema inteiro explicado, com glossário |
+| [`docs/APRESENTACAO.md`](docs/APRESENTACAO.md) | roteiro da apresentação, dividido por pessoa |
+| [`docs/slides/`](docs/slides/) | os slides, em LaTeX |
+| `docs/relatorio.html` | o relatório técnico, gerado em PDF |
 
 Os stubs gerados não são versionados; `generate_stubs.sh` os recria, e nos
 contêineres eles nascem num estágio de build que não vai para a imagem final.

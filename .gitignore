@@ -21,3 +21,11 @@ __pycache__/
 # Gerado pelo infra/deploy.sh (contém a senha inicial)
 urls.txt
 credenciais.txt
+
+# Intermediários do LaTeX
+*.aux
+*.nav
+*.snm
+*.toc
+*.out
+docs/slides/*.log

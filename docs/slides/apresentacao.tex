@@ -1,0 +1,465 @@
+% Trabalho final de Sistemas Distribuídos.
+%
+% O tema é o UFGTeX-Presentation, de Altino Dantas e Deuslirio Junior:
+% https://github.com/deuslirio/UFGTeX-Presentation
+%
+%   pdflatex apresentacao.tex   (duas vezes, por causa do sumário)
+%
+% Sem LaTeX na máquina, suba a pasta docs/slides inteira no Overleaf.
+\documentclass[aspectratio=169,t,xcolor=table]{beamer}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{booktabs}
+\usepackage{listings}
+
+\usetheme{Ufg}
+\usetikzlibrary{positioning}
+
+\AtBeginSection[]{%
+    \setLayout{mainpoint}%
+    \setBGColor{\currentsectioncolor}%
+    \begin{frame}[noframenumbering]{}%
+        \frametitle{\insertsectionhead}%
+    \end{frame}%
+    \setLayout{vertical}%
+}
+
+% Preenchidas por infra/relatorio.sh, que lê as URLs reais do Cloud Run.
+\newcommand{\urlweb}{a implantar}
+\newcommand{\urlgateway}{a implantar}
+\newcommand{\urlcards}{a implantar}
+\newcommand{\urlexpenses}{a implantar}
+
+\setPrimaryColor{UFGBlue}
+\setLogos{lib/logos/INF-full-white.png}{lib/logos/INF-compact-white.png}
+
+\begin{document}
+
+\title[Controle de gastos]{Controle de gastos em serviços gerenciados}
+\subtitle{Trabalho final de Sistemas Distribuídos}
+\author{Caio Oliveira \and Gabriel Tavares \and Murilo Rodrigues}
+\institute[UFG]{Instituto de Informática\\Universidade Federal de Goiás}
+\date{3 de dezembro de 2026}
+
+\frame[noframenumbering]{\titlepage}
+
+%---------------------------------------------------------------- agenda
+\setLayout{vertical}
+\begin{frame}{Roteiro}
+    \tableofcontents
+
+    \vspace{1.0em}
+    {\small Caio abre com a arquitetura, Gabriel mostra o sistema no ar e
+    Murilo fecha com resiliência e engenharia.}
+\end{frame}
+
+
+%================================================================ CAIO
+\section[UFGBlue]{O sistema e a migração}
+
+\setLayout{vertical}
+\begin{frame}{Do que o sistema trata}
+
+    Controle de gastos pessoais. Um gasto pertence a um cartão, e cartão é
+    a dupla \textbf{nome} e \textbf{método}.
+
+    \begin{itemize}
+        \item Nubank crédito e Nubank débito são cartões diferentes
+        \item Quais cartões existem muda por um motivo
+        \item O que foi gasto muda por outro
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Por que dois microsserviços}
+        São duas responsabilidades que mudam em ritmos diferentes, e cada
+        uma guarda os próprios dados.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{horizontal}
+\begin{frame}{De onde viemos}
+
+    \begin{columns}
+        \column{0.47\textwidth}
+        \textbf{Trabalho 2}
+        \begin{itemize}
+            \item Cinco máquinas virtuais
+            \item Script de inicialização por VM
+            \item Certificado e firewall na mão
+            \item Logs por \texttt{journalctl}, via SSH
+        \end{itemize}
+
+        \column{0.47\textwidth}
+        \textbf{Trabalho final}
+        \begin{itemize}
+            \item Quatro serviços no Cloud Run
+            \item Uma imagem por serviço
+            \item HTTPS e escala automáticos
+            \item Logs no Cloud Logging
+        \end{itemize}
+    \end{columns}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Arquitetura}
+
+\begin{center}
+\begin{tikzpicture}[
+    cx/.style={rectangle, rounded corners=4pt, minimum height=0.72cm,
+               align=center, font=\scriptsize\bfseries, text=white},
+    arr/.style={->, thick, color=gray!60}]
+
+    \node[cx, fill=DarkGray,   minimum width=2.2cm] (nav) at (-5.4, 3.0) {navegador};
+    \node[cx, fill=UFGBlue,    minimum width=2.2cm] (web) at (-2.6, 3.0) {web};
+    \node[cx, fill=UFGBlue,    minimum width=2.4cm] (gw)  at ( 0.3, 3.0) {gateway};
+    \node[cx, fill=DarkPurple, minimum width=2.4cm] (ca)  at ( 4.3, 3.0) {cards};
+    \node[cx, fill=DarkPurple, minimum width=2.4cm] (ex)  at ( 4.3, 1.4) {expenses};
+    \node[cx, fill=DarkGreen,  minimum width=4.4cm] (db)  at ( 2.3,-0.1) {Cloud SQL};
+
+    \draw[arr] (nav) -- (web);
+    \draw[arr] (web) -- (gw);
+    \draw[arr] (gw)  -- node[above, font=\tiny, text=gray] {gRPC} (ca);
+    \draw[arr] (gw.south) |- (ex.west);
+    \draw[arr] (ex.north) -- node[left, font=\tiny, text=gray] {ValidateCard} (ca.south);
+    \draw[arr] (gw.south) -- (0.3, 0.26);
+    \draw[arr] (ex.south) -- (4.3, 0.26);
+    \draw[arr] (ca.east) -- ++(0.55,0) |- (db.east);
+\end{tikzpicture}
+\end{center}
+
+\vspace{0.1em}
+\begin{block}{}
+    \texttt{web} e \texttt{gateway} são públicos. \texttt{cards} e
+    \texttt{expenses} têm URL gerenciada, mas exigem token de identidade.
+\end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{O que é gerenciado, e por quem}
+
+\begin{table}[]
+    \centering
+    \renewcommand{\arraystretch}{1.35}
+    \setlength{\tabcolsep}{8pt}
+    {\rowcolors{2}{}{LightGray!12}
+    \begin{tabular}{p{2.8cm}p{3.4cm}p{5.2cm}}
+        \toprule
+        \textbf{Serviço} & \textbf{Responsabilidade} & \textbf{O Google cuida de} \\
+        \midrule
+        Cloud Run       & roda os contêineres & TLS, escala, disponibilidade \\
+        Cloud SQL       & PostgreSQL 16       & backup, atualização, réplica \\
+        Secret Manager  & senhas e chaves     & rotação e auditoria \\
+        Artifact Registry & imagens Docker    & armazenamento e verificação \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+\vspace{0.2em}
+\begin{block}{}
+    Nenhuma máquina virtual. É o que vamos mostrar no console agora.
+\end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{blank}
+\setBGColor{UFGBlue}
+\begin{frame}{}
+    \frametitle{Ao vivo: o console}
+    \vspace{1.2em}
+    \begin{itemize}
+        \item Compute Engine — a lista de instâncias está vazia
+        \item Cloud Run — os quatro serviços, cada um com sua URL
+    \end{itemize}
+\end{frame}
+
+
+%================================================================ GABRIEL
+\setLayout{vertical}
+\section[DarkGreen]{Demonstração}
+
+\setLayout{vertical}
+\begin{frame}{O que vamos mostrar}
+
+    \begin{itemize}
+        \item Criar uma conta e entrar — autenticação multiusuário
+        \item Lançar um gasto pela interface
+        \item Encontrar esse gasto no banco, pelo Cloud SQL Studio
+        \item Seguir a requisição nos três serviços, no Cloud Logging
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Tudo pela URL pública}
+        Nada de \texttt{localhost} e nada de SSH: é o endereço
+        \texttt{https://\dots run.app} que o Cloud Run publicou.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{horizontal}
+\begin{frame}{Como um clique vira uma linha no banco}
+
+    \begin{columns}
+        \column{0.56\textwidth}
+        \begin{enumerate}
+            \item \texttt{POST /api/expenses}
+            \item O Gateway valida e traduz o JSON
+            \item Gastos confere o cartão com Cartões
+            \item Gastos grava no Cloud SQL
+        \end{enumerate}
+
+        \column{0.41\textwidth}
+        \begin{block}{Protocol Buffers}
+            Formato binário, com contrato em \texttt{expenses.proto}.
+        \end{block}
+    \end{columns}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Seguindo uma requisição}
+
+    O Gateway dá um identificador a cada requisição e o envia junto em
+    toda chamada gRPC.
+
+    \begin{itemize}
+        \item Gastos repassa o mesmo identificador a Cartões
+        \item Os três serviços registram a operação com ele
+        \item No Cloud Logging, um filtro mostra a requisição inteira
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Por que isso importa}
+        Num sistema distribuído, o log de um serviço sozinho não conta a
+        história toda.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{blank}
+\setBGColor{DarkGreen}
+\begin{frame}{}
+    \frametitle{Ao vivo: o sistema}
+    \vspace{1.2em}
+    \begin{itemize}
+        \item Conta nova, gasto novo, painel
+        \item A linha no Cloud SQL Studio
+        \item O mesmo identificador, nos três serviços
+    \end{itemize}
+\end{frame}
+
+
+%================================================================ MURILO
+\setLayout{vertical}
+\section[DarkOrange]{Resiliência}
+
+\setLayout{vertical}
+\begin{frame}{Repetir a chamada que falhou}
+
+    O Gateway repete uma chamada gRPC que falhou por transporte, até três
+    vezes, esperando 0{,}2s e depois 0{,}4s.
+
+    \begin{itemize}
+        \item \texttt{UNAVAILABLE} — o serviço não respondeu
+        \item \texttt{DEADLINE\_EXCEEDED} — demorou além do prazo
+        \item \texttt{RESOURCE\_EXHAUSTED} — recusou por carga
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Por que isso acontece no Cloud Run}
+        Os serviços escalam a partir do zero: a primeira chamada depois de
+        um tempo ocioso pode pegar a instância ainda subindo.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Repetir só onde é seguro}
+
+    Repetir uma operação que já pode ter sido executada duplicaria o
+    efeito. Registrar um gasto leva uma chave de idempotência.
+
+    \begin{itemize}
+        \item O Gateway manda a mesma chave nas três tentativas
+        \item A chave tem índice único na tabela
+        \item Reenviar devolve o gasto já gravado, em vez de criar outro
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{alertblock}{Era a resposta que faltava no trabalho 2}
+        Lá dissemos que não dava para repetir essa chamada. Agora dá.
+    \end{alertblock}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Com o serviço de Cartões fora do ar}
+
+\begin{table}[]
+    \centering
+    \renewcommand{\arraystretch}{1.35}
+    \setlength{\tabcolsep}{10pt}
+    {\rowcolors{2}{}{LightGray!12}
+    \begin{tabular}{p{5.2cm}p{2.2cm}p{3.6cm}}
+        \toprule
+        \textbf{Operação} & \textbf{Resposta} & \textbf{Por quê} \\
+        \midrule
+        Registrar um gasto  & \texttt{503} & precisa conferir o cartão \\
+        Alterar um gasto    & \texttt{503} & idem \\
+        Consultar gastos    & \texttt{200} & não depende de Cartões \\
+        Totais do painel    & \texttt{200} & não depende de Cartões \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+\vspace{0.2em}
+\begin{block}{Degradação parcial}
+    O sistema recusa o que não consegue garantir e continua servindo o
+    resto. Gastos prefere recusar a gravar sem conferir.
+\end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{blank}
+\setBGColor{DarkOrange}
+\begin{frame}{}
+    \frametitle{Ao vivo: derrubando um serviço}
+    \vspace{1.2em}
+    \begin{itemize}
+        \item Tiramos do Gateway a permissão de chamar Cartões
+        \item Registrar gasto dá 503; consultar e o painel seguem em pé
+        \item Devolvemos a permissão: 201, e sem duplicata no banco
+    \end{itemize}
+\end{frame}
+
+
+%================================================================ MURILO 2
+\setLayout{vertical}
+\section[DarkPurple]{Engenharia}
+
+\setLayout{vertical}
+\begin{frame}{Uma imagem por serviço, em dois estágios}
+
+    O compilador do Protocol Buffers pesa mais de 100~MB e só serve para
+    gerar código. Ele fica no estágio de build e não vai para a imagem.
+
+\begin{table}[]
+    \centering
+    \renewcommand{\arraystretch}{1.3}
+    \setlength{\tabcolsep}{10pt}
+    {\rowcolors{2}{}{LightGray!12}
+    \begin{tabular}{p{4.0cm}p{2.6cm}p{3.4cm}}
+        \toprule
+        \textbf{Imagem} & \textbf{Tamanho} & \textbf{Base} \\
+        \midrule
+        cards, expenses & 238 MB & python:3.12-slim \\
+        gateway         & 373 MB & python:3.12-slim \\
+        web             &  76 MB & nginx-unprivileged \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+\vspace{0.1em}
+\begin{block}{}
+    Antes era uma imagem só, de 360~MB, com tudo dentro. E todas rodam
+    como usuário sem privilégio.
+\end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Segurança}
+
+    \begin{itemize}
+        \item Senhas geradas no deploy, guardadas no Secret Manager
+        \item Um usuário de banco por serviço, só na sua tabela
+        \item Senhas de login em Argon2id; a senha em texto nunca é gravada
+        \item Os microsserviços exigem token de identidade do Cloud Run
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Nada de senha no repositório}
+        Nem no código, nem em \texttt{.env}, nem em argumento de linha de
+        comando.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{O que o retorno do trabalho 2 apontou}
+
+\begin{table}[]
+    \centering
+    \renewcommand{\arraystretch}{1.25}
+    \setlength{\tabcolsep}{9pt}
+    {\rowcolors{2}{}{LightGray!12}
+    \begin{tabular}{p{5.8cm}p{5.3cm}}
+        \toprule
+        \textbf{Apontamento} & \textbf{O que fizemos} \\
+        \midrule
+        Senha em texto claro no \texttt{.env} & Secret Manager \\
+        Login fixo, vindo do ambiente   & Tabela de usuários, Argon2id \\
+        Mesmo banco e mesmo usuário  & Um usuário por serviço \\
+        Uma conexão protegida por lock        & Pool de conexões \\
+        Sem \texttt{PGHOST}, caía para SQLite & Falha na subida \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Serviços publicados}
+
+\begin{table}[]
+    \centering
+    \renewcommand{\arraystretch}{1.35}
+    \setlength{\tabcolsep}{9pt}
+    {\rowcolors{2}{}{LightGray!12}
+    \begin{tabular}{p{1.8cm}p{5.9cm}p{3.7cm}}
+        \toprule
+        \textbf{Serviço} & \textbf{URL} & \textbf{Acesso} \\
+        \midrule
+        web      & {\scriptsize\texttt{\urlweb}}      & público \\
+        gateway  & {\scriptsize\texttt{\urlgateway}}  & público \\
+        cards    & {\scriptsize\texttt{\urlcards}}    & token de identidade \\
+        expenses & {\scriptsize\texttt{\urlexpenses}} & token de identidade \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+\vspace{0.2em}
+\begin{block}{}
+    As mesmas URLs estão no relatório, na tabela da seção 6.
+\end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{blank}
+\setBGColor{DarkPurple}
+\begin{frame}{}
+    \frametitle{Obrigado}
+    \vspace{1.0em}
+    Caio Oliveira \quad\textbullet\quad Gabriel Tavares \quad\textbullet\quad Murilo Rodrigues
+
+    \vspace{0.8em}
+    \texttt{github.com/murilorrs/sd-gastos-grpc}
+\end{frame}
+
+\end{document}

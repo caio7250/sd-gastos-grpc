@@ -67,3 +67,17 @@ print(len(re.findall(rb'/Type\s*/Page[^s]', d)))")
 echo "  $SAIDA — $paginas página(s)"
 [ "$paginas" -gt 5 ] && echo "  !! o enunciado limita a 5 páginas"
 echo "  web $URL_WEB · gateway $URL_GATEWAY · VMs ativas: $VMS"
+
+# Os slides levam as mesmas URLs, em quatro macros no preâmbulo. Só o .tex é
+# atualizado aqui: compilar é um passo à parte, com pdflatex ou no Overleaf.
+SLIDES=docs/slides/apresentacao.tex
+if [ -f "$SLIDES" ]; then
+  macro() {
+    sed -i "s|[\\]newcommand[{][\\]$1[}][{][^}]*[}]|\\\\newcommand{\\\\$1}{$2}|" "$SLIDES"
+  }
+  macro urlweb      "$URL_WEB"
+  macro urlgateway  "$URL_GATEWAY"
+  macro urlcards    "$URL_CARDS"
+  macro urlexpenses "$URL_EXPENSES"
+  echo "  $SLIDES atualizado — recompile os slides"
+fi
