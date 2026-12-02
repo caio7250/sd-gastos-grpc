@@ -32,6 +32,19 @@ class ExpenseService(expenses_pb2_grpc.ExpenseServiceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT,
                           "payment method is required: CREDIT or DEBIT")
 
+        # Idempotência: se esta chave já gravou um gasto, devolve aquele em vez
+        # de criar outro. É o que permite ao Gateway reenviar a chamada depois
+        # de um UNAVAILABLE sem arriscar lançamento duplicado.
+        ja_gravado = self._store.by_request_id(request.request_id.strip())
+        if ja_gravado:
+            log_rpc(context, "RegisterExpense",
+                    "idempotente: devolvendo #%d" % ja_gravado["id"])
+            return expenses_pb2.RegisterExpenseResponse(
+                ok=True,
+                expense=expenses_pb2.Expense(**ja_gravado),
+                message="expense #%d recorded" % ja_gravado["id"],
+            )
+
         validation = self._validate_card(request.card, request.method, context)
         if not validation.exists:
             return expenses_pb2.RegisterExpenseResponse(ok=False,
@@ -45,6 +58,7 @@ class ExpenseService(expenses_pb2_grpc.ExpenseServiceServicer):
             method=request.method,
             category=(request.category.strip() or "other"),
             date=(request.date.strip() or today()),
+            request_id=request.request_id.strip() or None,
         )
         return expenses_pb2.RegisterExpenseResponse(
             ok=True,

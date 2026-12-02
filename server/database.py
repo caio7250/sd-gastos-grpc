@@ -1,59 +1,149 @@
-"""Acesso a dados: um store por microsserviço. PostgreSQL, ou SQLite em desenvolvimento."""
+"""Acesso a dados: um store por microsserviço, sobre um pool de conexões."""
 
 import datetime
 import difflib
 import os
 import sqlite3
 import threading
+
 VALID_GROUPS = ("category", "card", "method")
+
+# O Cloud SQL aceita um número limitado de conexões simultâneas, e cada
+# instância do Cloud Run abre o seu próprio pool. Mantê-lo pequeno deixa
+# espaço para o serviço escalar horizontalmente sem esgotar o banco.
+POOL_MIN = int(os.environ.get("DB_POOL_MIN", "1"))
+POOL_MAX = int(os.environ.get("DB_POOL_MAX", "5"))
+
+
+def postgres_configured():
+    """True quando o ambiente aponta para um PostgreSQL."""
+    return bool(os.environ.get("PGHOST"))
 
 
 class _Store:
-    """Uma conexão compartilhada, protegida por lock."""
+    """Base dos stores. Em produção, um pool; nos testes, um arquivo SQLite.
 
-    SCHEMA = ()  # instruções CREATE; {id_column} é trocado conforme o banco
+    O pool existe porque uma conexão única protegida por lock serializa todas
+    as consultas: duas requisições simultâneas esperam uma pela outra mesmo
+    tendo CPU e banco livres. Com o pool, cada uma pega a sua conexão.
 
-    def __init__(self, path):
-        self._lock = threading.Lock()
-        self._path = path
-        self._postgres = path is None
-        if not self._postgres and path != ":memory:":
+    A API é deliberadamente `_rows`/`_count` em vez de devolver um cursor: a
+    conexão precisa voltar ao pool antes de a função retornar, então os
+    resultados são lidos aqui dentro.
+    """
+
+    SCHEMA = ()        # instruções CREATE; {id_column} muda conforme o banco
+    MIGRATIONS = ()    # ALTERs idempotentes, aplicados depois do SCHEMA
+
+    def __init__(self, sqlite_path=None):
+        self._postgres = sqlite_path is None
+        if self._postgres:
+            self._open_pool()
+        else:
+            self._open_sqlite(sqlite_path)
+        self._create_schema()
+
+    # ---- abertura --------------------------------------------------------
+
+    def _open_pool(self):
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        # conninfo vazio: host, usuário, senha e banco vêm das variáveis PG*
+        # do ambiente, que no Cloud Run são preenchidas pelo Secret Manager.
+        self._pool = ConnectionPool(
+            conninfo="",
+            min_size=POOL_MIN,
+            max_size=POOL_MAX,
+            kwargs={"autocommit": True, "row_factory": dict_row},
+            # O Cloud Run congela a CPU entre requisições, então a thread que
+            # mantém o pool não roda de forma confiável; validar a conexão ao
+            # pegá-la é mais barato que descobrir que ela morreu no meio.
+            check=ConnectionPool.check_connection,
+            open=True,
+        )
+        self._lock = None
+
+    def _open_sqlite(self, path):
+        """Só para os testes: um arquivo (ou :memory:), sem servidor nem rede."""
+        if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self._connect()
+        self._con = sqlite3.connect(path, check_same_thread=False,
+                                    isolation_level=None)
+        self._con.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+
+    def _create_schema(self):
         id_column = ("SERIAL PRIMARY KEY" if self._postgres
                      else "INTEGER PRIMARY KEY AUTOINCREMENT")
-        with self._lock:
-            for statement in self.SCHEMA:
-                self._run(statement.format(id_column=id_column))
-
-    def _connect(self):
-        if self._postgres:
-            import psycopg
-            from psycopg.rows import dict_row
-            # String vazia = tudo vem das variáveis PG* do ambiente.
-            self._con = psycopg.connect("", autocommit=True, row_factory=dict_row)
-        else:
-            # isolation_level=None é autocommit, igual ao Postgres acima.
-            self._con = sqlite3.connect(self._path, check_same_thread=False,
-                                        isolation_level=None)
-            self._con.row_factory = sqlite3.Row
+        for statement in self.SCHEMA:
+            self._count(statement.format(id_column=id_column))
+        for statement in self.MIGRATIONS:
+            self._count(statement)
 
     def close(self):
-        self._con.close()
+        if self._postgres:
+            self._pool.close()
+        else:
+            self._con.close()
 
-    def _run(self, sql, params=()):
-        """Executa uma instrução e devolve o cursor. Chamar com o lock pego."""
-        if not self._postgres:
-            return self._con.execute(sql, params)
-        import psycopg
-        sql = sql.replace("?", "%s")
-        try:
-            return self._con.execute(sql, params)
-        except psycopg.OperationalError:
-            # Conexão perdida (manutenção ou reinício do Cloud SQL). Sem isto,
-            # toda chamada falharia até alguém reiniciar o serviço.
-            self._connect()
-            return self._con.execute(sql, params)
+    # ---- execução --------------------------------------------------------
+
+    def _rows(self, sql, params=()):
+        """SELECT, ou INSERT/UPDATE com RETURNING. Devolve lista de dicts."""
+        if self._postgres:
+            with self._pool.connection() as con:
+                with con.cursor() as cursor:
+                    cursor.execute(sql.replace("?", "%s"), params)
+                    return cursor.fetchall()
+        with self._lock:
+            return [dict(r) for r in self._con.execute(sql, params).fetchall()]
+
+    def _count(self, sql, params=()):
+        """INSERT/UPDATE/DELETE/DDL. Devolve quantas linhas mudaram."""
+        if self._postgres:
+            with self._pool.connection() as con:
+                with con.cursor() as cursor:
+                    cursor.execute(sql.replace("?", "%s"), params)
+                    return cursor.rowcount
+        with self._lock:
+            return self._con.execute(sql, params).rowcount
+
+
+class UserStore(_Store):
+    """Contas de acesso ao sistema. Dono: o API Gateway.
+
+    A senha nunca é guardada: o que fica na tabela é o hash Argon2id, que
+    carrega o próprio sal e os próprios parâmetros de custo.
+    """
+
+    SCHEMA = ("""
+        CREATE TABLE IF NOT EXISTS users (
+            username      TEXT NOT NULL PRIMARY KEY,
+            password_hash TEXT NOT NULL,
+            created_at    TEXT NOT NULL
+        )""",)
+
+    def find(self, username):
+        rows = self._rows(
+            "SELECT username, password_hash FROM users"
+            " WHERE LOWER(username) = LOWER(?)",
+            (username,),
+        )
+        return rows[0] if rows else None
+
+    def create(self, username, password_hash):
+        """Cadastra. False se o nome já existe — sem dizer qual senha era."""
+        changed = self._count(
+            "INSERT INTO users (username, password_hash, created_at)"
+            " VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            (username, password_hash,
+             datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+        )
+        return changed > 0
+
+    def count(self):
+        return self._rows("SELECT COUNT(*) AS n FROM users")[0]["n"]
 
 
 class CardStore(_Store):
@@ -68,30 +158,21 @@ class CardStore(_Store):
 
     def canonical_name(self, name):
         """A grafia cadastrada de um cartão, ou None se o nome não existe."""
-        with self._lock:
-            row = self._run(
-                "SELECT name FROM cards WHERE LOWER(name) = LOWER(?) LIMIT 1",
-                (name,),
-            ).fetchone()
-        return row["name"] if row else None
+        rows = self._rows(
+            "SELECT name FROM cards WHERE LOWER(name) = LOWER(?) LIMIT 1", (name,))
+        return rows[0]["name"] if rows else None
 
     def register_card(self, name, method):
         """Cadastra (nome, método). True se era novo, False se já existia."""
         name = self.canonical_name(name) or name
-        with self._lock:
-            cursor = self._run(
-                "INSERT INTO cards (name, method) VALUES (?, ?)"
-                " ON CONFLICT DO NOTHING",
-                (name, method),
-            )
-            return cursor.rowcount > 0
+        return self._count(
+            "INSERT INTO cards (name, method) VALUES (?, ?) ON CONFLICT DO NOTHING",
+            (name, method),
+        ) > 0
 
     def list_cards(self):
         """[(name, [methods])], ordenado por nome."""
-        with self._lock:
-            rows = self._run(
-                "SELECT name, method FROM cards ORDER BY name, method"
-            ).fetchall()
+        rows = self._rows("SELECT name, method FROM cards ORDER BY name, method")
         grouped = {}
         for row in rows:
             grouped.setdefault(row["name"], []).append(row["method"])
@@ -99,21 +180,20 @@ class CardStore(_Store):
 
     def card_exists(self, name, method=0):
         """method=0 verifica só o nome, ignorando crédito/débito."""
-        with self._lock:
-            if method:
-                sql = "SELECT 1 FROM cards WHERE LOWER(name) = LOWER(?) AND method = ?"
-                args = (name, method)
-            else:
-                sql = "SELECT 1 FROM cards WHERE LOWER(name) = LOWER(?)"
-                args = (name,)
-            return self._run(sql, args).fetchone() is not None
+        if method:
+            rows = self._rows(
+                "SELECT 1 AS hit FROM cards"
+                " WHERE LOWER(name) = LOWER(?) AND method = ?", (name, method))
+        else:
+            rows = self._rows(
+                "SELECT 1 AS hit FROM cards WHERE LOWER(name) = LOWER(?)", (name,))
+        return bool(rows)
 
     def suggest_cards(self, name, limit=3):
         """Cartões de nome parecido — cobre erro de digitação ("Nubanck")."""
         cards = self.list_cards()
         close = difflib.get_close_matches(
-            name, [n for n, _ in cards], n=limit, cutoff=0.6
-        )
+            name, [n for n, _ in cards], n=limit, cutoff=0.6)
         return [(n, m) for n, m in cards if n in close]
 
 
@@ -130,31 +210,55 @@ class ExpenseStore(_Store):
             method      INTEGER NOT NULL,
             category    TEXT NOT NULL,
             date        TEXT NOT NULL,
-            created_at  TEXT NOT NULL
-        )""",)
+            created_at  TEXT NOT NULL,
+            request_id  TEXT
+        )""",
+        # Chave de idempotência: é o índice único que faz do reenvio de um
+        # RegisterExpense um no-op em vez de um gasto duplicado.
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS expenses_request_id_idx
+            ON expenses (request_id)""",
+    )
 
-    def __init__(self, path):
-        super().__init__(path)
+    # A coluna nasceu depois da tabela; bancos do trabalho anterior não a têm.
+    MIGRATIONS = (
+        "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS request_id TEXT",
+        "ALTER TABLE expenses DROP CONSTRAINT IF EXISTS expenses_card_method_fkey",
+    )
+
+    def _create_schema(self):
         if self._postgres:
-            with self._lock:
-                self._run("ALTER TABLE expenses"
-                          " DROP CONSTRAINT IF EXISTS expenses_card_method_fkey")
+            super()._create_schema()
+            return
+        # O SQLite não tem ADD COLUMN IF NOT EXISTS; nos testes a tabela
+        # sempre nasce com a coluna, então as migrações não se aplicam.
+        id_column = "INTEGER PRIMARY KEY AUTOINCREMENT"
+        for statement in self.SCHEMA:
+            self._count(statement.format(id_column=id_column))
+
+    def by_request_id(self, request_id):
+        """O gasto já gravado com essa chave, se houver."""
+        if not request_id:
+            return None
+        rows = self._rows(
+            "SELECT id, product, description, amount, card, method, category,"
+            " date, created_at FROM expenses WHERE request_id = ?", (request_id,))
+        return rows[0] if rows else None
 
     def insert_expense(self, product, description, amount, card, method,
-                       category, date):
+                       category, date, request_id=None):
         """Insere e devolve o gasto completo (com id)."""
         created_at = datetime.datetime.now().isoformat(timespec="seconds")
-        with self._lock:
-            row = self._run(
-                "INSERT INTO expenses"
-                " (product, description, amount, card, method, category, date, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                (product, description, amount, card, method, category, date,
-                 created_at),
-            ).fetchall()[0]   # fetchall encerra a instrução; fetchone deixaria
-                              # o SQLite com a escrita em aberto
+        rows = self._rows(
+            "INSERT INTO expenses"
+            " (product, description, amount, card, method, category, date,"
+            "  created_at, request_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (product, description, amount, card, method, category, date,
+             created_at, request_id or None),
+        )
         return {
-            "id": row["id"],
+            "id": rows[0]["id"],
             "product": product,
             "description": description,
             "amount": amount,
@@ -167,25 +271,21 @@ class ExpenseStore(_Store):
 
     def get_expense(self, expense_id):
         """Um gasto pelo id, ou None. Usado antes de alterar e de remover."""
-        with self._lock:
-            row = self._run(
-                "SELECT id, product, description, amount, card, method, category,"
-                " date, created_at FROM expenses WHERE id = ?",
-                (expense_id,),
-            ).fetchone()
-        return dict(row) if row else None
+        rows = self._rows(
+            "SELECT id, product, description, amount, card, method, category,"
+            " date, created_at FROM expenses WHERE id = ?", (expense_id,))
+        return rows[0] if rows else None
 
     def update_expense(self, expense_id, product, description, amount, card,
                        method, category, date):
         """Regrava o gasto inteiro e devolve como ficou, ou None se não existe."""
-        with self._lock:
-            rows = self._run(
-                "UPDATE expenses SET product = ?, description = ?, amount = ?,"
-                " card = ?, method = ?, category = ?, date = ?"
-                " WHERE id = ? RETURNING created_at",
-                (product, description, amount, card, method, category, date,
-                 expense_id),
-            ).fetchall()
+        rows = self._rows(
+            "UPDATE expenses SET product = ?, description = ?, amount = ?,"
+            " card = ?, method = ?, category = ?, date = ?"
+            " WHERE id = ? RETURNING created_at",
+            (product, description, amount, card, method, category, date,
+             expense_id),
+        )
         if not rows:
             return None
         return {
@@ -202,20 +302,14 @@ class ExpenseStore(_Store):
 
     def delete_expense(self, expense_id):
         """True se removeu, False se o id não existia."""
-        with self._lock:
-            cursor = self._run("DELETE FROM expenses WHERE id = ?", (expense_id,))
-            return cursor.rowcount > 0
+        return self._count("DELETE FROM expenses WHERE id = ?", (expense_id,)) > 0
 
     def search_expenses(self, filters):
         where, params = _build_where(filters)
-        with self._lock:
-            rows = self._run(
-                "SELECT id, product, description, amount, card, method, category,"
-                " date, created_at FROM expenses " + where
-                + " ORDER BY date DESC, id DESC",
-                params,
-            ).fetchall()
-        return [dict(row) for row in rows]
+        return self._rows(
+            "SELECT id, product, description, amount, card, method, category,"
+            " date, created_at FROM expenses " + where
+            + " ORDER BY date DESC, id DESC", params)
 
     def summary(self, group_by, filters):
         """[(key, total, count)] mais o total geral."""
@@ -224,14 +318,10 @@ class ExpenseStore(_Store):
         where, params = _build_where(filters)
         # group_by só chega aqui depois da checagem acima, então a interpolação
         # é segura; os valores do filtro seguem parametrizados.
-        with self._lock:
-            rows = self._run(
-                "SELECT {0} AS key, SUM(amount) AS total, COUNT(*) AS count"
-                " FROM expenses {1} GROUP BY {0} ORDER BY total DESC".format(
-                    group_by, where
-                ),
-                params,
-            ).fetchall()
+        rows = self._rows(
+            "SELECT {0} AS key, SUM(amount) AS total, COUNT(*) AS count"
+            " FROM expenses {1} GROUP BY {0} ORDER BY total DESC".format(
+                group_by, where), params)
         totals = [(r["key"], r["total"], r["count"]) for r in rows]
         return totals, sum(t for _, t, _ in totals)
 

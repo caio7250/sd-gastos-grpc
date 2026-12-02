@@ -3,12 +3,12 @@
 import contextvars
 import datetime
 import functools
-import hmac
 import logging
 import os
 import secrets
 import sys
 import time
+import uuid
 from typing import Annotated, Literal, Optional, get_args
 
 import grpc
@@ -22,6 +22,13 @@ from pydantic import BaseModel, Field, StringConstraints
 
 import expenses_pb2
 import expenses_pb2_grpc
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, VerificationError
+
+# O store de usuários mora em server/, junto das outras tabelas.
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"))
+import database   # noqa: E402
 
 # O pacote language/ fica na raiz do repositório.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -31,11 +38,49 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s",
                     datefmt="%H:%M:%S")
 log = logging.getLogger("gateway")
 
-# Sem JWT_SECRET no ambiente, os tokens param de valer a cada reinício.
+# Em produção o JWT_SECRET chega como variável de ambiente preenchida pelo
+# Secret Manager; sorteá-lo só serve para desenvolvimento, onde os tokens
+# param de valer a cada reinício.
 JWT_SECRET = os.environ.get("JWT_SECRET") or secrets.token_urlsafe(32)
 if "JWT_SECRET" not in os.environ:
     log.warning("JWT_SECRET not set; using a random one for this run")
 JWT_TTL_SECONDS = int(os.environ.get("JWT_TTL_SECONDS", "3600"))
+
+# Argon2id com os parâmetros padrão da biblioteca, que seguem a recomendação
+# da OWASP. O hash carrega o sal e o custo, então verificar não precisa de
+# nada guardado à parte.
+_hasher = PasswordHasher()
+
+# Hash fixo, usado só para gastar o mesmo tempo quando o usuário não existe.
+_ABSENT_USER_HASH = _hasher.hash(secrets.token_urlsafe(32))
+
+_users = None
+
+
+def users():
+    """O store de usuários, aberto na primeira vez que alguém faz login."""
+    global _users
+    if _users is None:
+        _users = database.UserStore(
+            None if database.postgres_configured()
+            else os.environ.get("USERS_SQLITE", "data/users.db"))
+        _seed_first_user()
+    return _users
+
+
+def _seed_first_user():
+    """Cria o primeiro usuário a partir do ambiente, se a tabela estiver vazia.
+
+    É o que permite entrar num ambiente recém-criado sem um cadastro manual.
+    A senha vem do Secret Manager e é gravada como hash; o valor em texto
+    nunca chega ao banco.
+    """
+    name = os.environ.get("BOOTSTRAP_USER", "")
+    password = os.environ.get("BOOTSTRAP_PASSWORD", "")
+    if not (name and password) or _users.count():
+        return
+    if _users.create(name, _hasher.hash(password)):
+        log.info("usuário inicial %r criado", name)
 
 Method = Literal["CREDIT", "DEBIT"]
 # Lista fechada: uma chamada direta à API não passa pelo prompt da LLM.
@@ -133,18 +178,33 @@ def require_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(
     return claims["sub"]
 
 
+@app.post("/auth/register", status_code=201)
+def register(body: Credentials):
+    """Cria uma conta. A senha é gravada como hash Argon2id, nunca em texto."""
+    if not users().create(body.username.strip(), _hasher.hash(body.password)):
+        raise HTTPException(409, "username already taken")
+    log.info("[%s] conta criada: %s", _request_id.get(), body.username.strip())
+    return {"username": body.username.strip()}
+
+
 @app.post("/auth/token")
 def login(body: Credentials):
-    """Troca usuário e senha por um JWT. Um único usuário, vindo do ambiente."""
-    user = os.environ.get("GATEWAY_USER", "")
-    password = os.environ.get("GATEWAY_PASSWORD", "")
-    # compare_digest: tempo constante, não vaza quantos caracteres bateram.
-    valid = (bool(user and password)
-             and hmac.compare_digest(body.username.encode(), user.encode())
-             and hmac.compare_digest(body.password.encode(), password.encode()))
-    if not valid:
+    """Troca usuário e senha por um JWT."""
+    account = users().find(body.username.strip())
+    try:
+        if account is None:
+            # Verifica contra um hash descartável mesmo sem o usuário existir:
+            # sem isso, o tempo de resposta diria quais nomes estão cadastrados.
+            _hasher.verify(_ABSENT_USER_HASH, body.password)
+        else:
+            _hasher.verify(account["password_hash"], body.password)
+    except (VerifyMismatchError, VerificationError):
         raise HTTPException(401, "invalid username or password")
-    token = jwt.encode({"sub": body.username, "exp": int(time.time()) + JWT_TTL_SECONDS},
+    if account is None:
+        raise HTTPException(401, "invalid username or password")
+
+    token = jwt.encode({"sub": account["username"],
+                        "exp": int(time.time()) + JWT_TTL_SECONDS},
                        JWT_SECRET, algorithm="HS256")
     return {"access_token": token, "token_type": "bearer",
             "expires_in": JWT_TTL_SECONDS}
@@ -170,28 +230,105 @@ _HTTP_STATUS = {
 }
 
 
+class _CloudRunIdentity(grpc.AuthMetadataPlugin):
+    """Anexa um token de identidade a cada chamada a um serviço do Cloud Run.
+
+    Os microsserviços exigem IAM: a URL é pública, mas só quem apresenta um
+    token assinado pelo Google para aquela audiência entra. A audiência é a
+    própria URL do serviço chamado.
+
+    A biblioteca google-auth guarda o token e o renova sozinha quando falta
+    pouco para expirar, então não há cache a escrever aqui.
+    """
+
+    def __init__(self, audience):
+        super().__init__()
+        from google.auth.transport.requests import Request
+        from google.oauth2 import id_token as id_token_module
+        self._audience = audience
+        self._request = Request()
+        self._fetch = id_token_module.fetch_id_token
+
+    def __call__(self, context, callback):
+        try:
+            token = self._fetch(self._request, self._audience)
+            callback((("authorization", "Bearer " + token),), None)
+        except Exception as error:      # noqa: BLE001
+            callback((), error)
+
+
+def _channel(address):
+    """Abre o canal para um microsserviço.
+
+    Uma URL https:// é um serviço do Cloud Run: canal TLS na porta 443, com
+    token de identidade. Qualquer outro valor é host:porta em texto claro —
+    o que vale no docker compose e nos testes, onde não há TLS nem IAM.
+    """
+    if not address.startswith("https://"):
+        return grpc.insecure_channel(address)
+
+    host = address[len("https://"):].rstrip("/")
+    credentials = grpc.composite_channel_credentials(
+        grpc.ssl_channel_credentials(),
+        grpc.metadata_call_credentials(_CloudRunIdentity(address)),
+    )
+    return grpc.secure_channel(host + ":443", credentials)
+
+
 @functools.lru_cache(maxsize=None)
 def cards():
-    channel = grpc.insecure_channel(os.environ.get("CARDS_ADDR", "localhost:50052"))
-    return expenses_pb2_grpc.CardServiceStub(channel)
+    return expenses_pb2_grpc.CardServiceStub(
+        _channel(os.environ.get("CARDS_ADDR", "localhost:50052")))
 
 
 @functools.lru_cache(maxsize=None)
 def expenses():
-    channel = grpc.insecure_channel(os.environ.get("EXPENSES_ADDR", "localhost:50051"))
-    return expenses_pb2_grpc.ExpenseServiceStub(channel)
+    return expenses_pb2_grpc.ExpenseServiceStub(
+        _channel(os.environ.get("EXPENSES_ADDR", "localhost:50051")))
 
 
-def call(name, rpc, request, stream=False):
-    """Serializa em protobuf, chama o microsserviço e traduz erros para HTTP."""
+# Falhas de transporte: o serviço não respondeu, ou demorou demais. Repetir
+# faz sentido porque a chamada provavelmente nem chegou a ser executada.
+_RETRYABLE = (grpc.StatusCode.UNAVAILABLE,
+              grpc.StatusCode.DEADLINE_EXCEEDED,
+              grpc.StatusCode.RESOURCE_EXHAUSTED)
+
+RPC_TIMEOUT = float(os.environ.get("RPC_TIMEOUT", "10"))
+RPC_ATTEMPTS = int(os.environ.get("RPC_ATTEMPTS", "3"))
+
+
+def call(name, rpc, request, stream=False, idempotent=True):
+    """Chama o microsserviço, com retry, e traduz erros gRPC para HTTP.
+
+    O retry é condicional de propósito. Repetir uma chamada que já pode ter
+    sido executada do outro lado duplicaria o efeito; só é seguro quando a
+    operação é idempotente — e o único registro que não era, RegisterExpense,
+    passou a ser ao ganhar a chave `request_id`.
+
+    A espera entre tentativas cresce (0,2s, 0,4s): um serviço que acabou de
+    subir no Cloud Run precisa de um instante, e martelá-lo não ajuda.
+    """
     rid = _request_id.get()
     log.info("[%s] %-16s JSON -> protobuf %d bytes", rid, name, request.ByteSize())
-    try:
-        result = rpc(request, timeout=10, metadata=((REQUEST_ID_KEY, rid),))
-        return list(result) if stream else result
-    except grpc.RpcError as error:
-        raise HTTPException(_HTTP_STATUS.get(error.code(), 502),
-                            error.details() or error.code().name)
+    tentativas = RPC_ATTEMPTS if idempotent else 1
+
+    for tentativa in range(1, tentativas + 1):
+        try:
+            result = rpc(request, timeout=RPC_TIMEOUT,
+                         metadata=((REQUEST_ID_KEY, rid),))
+            return list(result) if stream else result
+        except grpc.RpcError as error:
+            ultima = tentativa == tentativas
+            if error.code() not in _RETRYABLE or ultima:
+                if error.code() in _RETRYABLE:
+                    log.warning("[%s] %s falhou em %d tentativa(s): %s",
+                                rid, name, tentativa, error.code().name)
+                raise HTTPException(_HTTP_STATUS.get(error.code(), 502),
+                                    error.details() or error.code().name)
+            espera = 0.2 * (2 ** (tentativa - 1))
+            log.warning("[%s] %s: %s, tentando de novo em %.1fs (%d/%d)",
+                        rid, name, error.code().name, espera, tentativa, tentativas)
+            time.sleep(espera)
 
 
 def card_json(card):
@@ -256,7 +393,8 @@ def register_expense(body: ExpenseIn):
                         product=body.product, description=body.description,
                         amount=body.amount, card=body.card,
                         method=METHOD_TO_PROTO[body.method],
-                        category=body.category, date=body.date or ""))
+                        category=body.category, date=body.date or "",
+                        request_id=_request_id.get()))
     if not response.ok:
         # O serviço de Gastos recusou: o cartão não existe naquele método.
         raise HTTPException(400, response.message)
@@ -407,7 +545,7 @@ def _do_register_expense(args, registered):
                         amount=amount, card=name,
                         method=METHOD_TO_PROTO[method],
                         category=str(args.get("category") or "other"),
-                        date=when))
+                        date=when, request_id=_request_id.get()))
     if not response.ok:
         return {"status": "rejected", "message": response.message}
     return {"status": "ok", "message": response.message,

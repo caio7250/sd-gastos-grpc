@@ -74,6 +74,10 @@ message RegisterExpenseRequest {
   PaymentMethod method      = 5;
   string        category    = 6;
   string        date        = 7;  // YYYY-MM-DD; vazio = hoje
+
+  // Chave de idempotência. Reenviar a mesma chave devolve o gasto já gravado
+  // em vez de criar outro, o que torna o retry desta chamada seguro.
+  string        request_id  = 8;
 }
 message RegisterExpenseResponse {
   Expense expense = 1;

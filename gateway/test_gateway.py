@@ -7,8 +7,9 @@ import sys
 # Os microsserviços ficam em ../server; o teste os sobe no mesmo processo.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
 
-os.environ.update(JWT_SECRET="test-secret-with-at-least-32-bytes!", GATEWAY_USER="demo",
-                  GATEWAY_PASSWORD="demo-password")
+os.environ.update(JWT_SECRET="test-secret-with-at-least-32-bytes!",
+                  BOOTSTRAP_USER="demo", BOOTSTRAP_PASSWORD="demo-password",
+                  USERS_SQLITE=":memory:")
 # O teste exercita o caminho offline da interpretação: sem chave, POST
 # /nlu/interpret usa o interpretador por regras e não toca a rede.
 os.environ.pop("ANTHROPIC_API_KEY", None)
@@ -39,10 +40,30 @@ def check():
     assert client.get("/cards", headers={"Authorization": "Bearer lixo"}).status_code == 401
     assert client.post("/auth/token", json={"username": "demo",
                                             "password": "errada"}).status_code == 401
+    # Usuário que não existe: mesma resposta de senha errada, sem revelar
+    # quais nomes estão cadastrados.
+    assert client.post("/auth/token", json={"username": "ninguem",
+                                            "password": "x"}).status_code == 401
     login = client.post("/auth/token", json={"username": "demo",
                                              "password": "demo-password"})
     assert login.status_code == 200, login.text
     auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+
+    # --- cadastro de conta --------------------------------------------------
+    nova = client.post("/auth/register", json={"username": "contadora",
+                                               "password": "senha-bem-longa"})
+    assert nova.status_code == 201, nova.text
+    # Nome repetido não vira outra conta nem sobrescreve a senha.
+    assert client.post("/auth/register", json={"username": "contadora",
+                                               "password": "outra"}).status_code == 409
+    entrou = client.post("/auth/token", json={"username": "contadora",
+                                              "password": "senha-bem-longa"})
+    assert entrou.status_code == 200, entrou.text
+
+    # A senha nunca é guardada em texto: o que está no banco é um hash Argon2.
+    guardado = gateway.users().find("contadora")["password_hash"]
+    assert guardado.startswith("$argon2id$"), guardado[:20]
+    assert "senha-bem-longa" not in guardado
 
     # Rota pública continua aberta.
     assert client.get("/health").status_code == 200
@@ -135,6 +156,21 @@ def check():
     assert client.delete("/expenses/%d" % expense_id, headers=auth).status_code == 200
     assert client.get("/expenses", headers=auth).json()["expenses"] == []
     assert client.delete("/expenses/%d" % expense_id, headers=auth).status_code == 404
+
+    # --- idempotência: o mesmo request_id não grava duas vezes --------------
+    import expenses_pb2
+    pedido = expenses_pb2.RegisterExpenseRequest(
+        product="assinatura", amount=29.9, card="Nubank",
+        method=expenses_pb2.CREDIT, category="leisure", date="2026-11-02",
+        request_id="chave-fixa-de-teste")
+    antes = len(client.get("/expenses", headers=auth).json()["expenses"])
+    primeiro = gateway.expenses().RegisterExpense(pedido)
+    segundo = gateway.expenses().RegisterExpense(pedido)
+    assert primeiro.ok and segundo.ok
+    assert primeiro.expense.id == segundo.expense.id, "o reenvio duplicou o gasto"
+    depois = len(client.get("/expenses", headers=auth).json()["expenses"])
+    assert depois == antes + 1, (antes, depois)
+    client.delete("/expenses/%d" % primeiro.expense.id, headers=auth)
 
     # --- listas fechadas publicadas para a interface ------------------------
     assert client.get("/meta").status_code == 401
