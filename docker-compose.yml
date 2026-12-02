@@ -3,92 +3,91 @@
 #   docker compose up --build
 #   # e abra http://localhost:8080
 #
-# É a mesma topologia do GCP, encolhida: um container por VM. "web" faz o papel
-# do nginx da vm-client, "gateway" o da vm-server, "cards" e "expenses" o das
-# VMs de mesmo nome, e "db" o do Cloud SQL. Serve para desenvolver e como plano
-# B na apresentação, se a nuvem falhar.
+# Um contêiner por serviço do Cloud Run, com as mesmas imagens: o que muda
+# entre aqui e a nuvem é só o ambiente. Serve para desenvolver e como plano B
+# na apresentação.
 #
-# Cada container é um host de rede distinto, com IP próprio, exatamente como as
-# VMs — então isto é o ensaio fiel da separação, e nenhuma linha de código muda
-# entre os dois ambientes.
-#
-# Repare no que NÃO tem porta publicada: cards, expenses e db. Eles só existem
-# dentro da rede do compose, que é o papel que o par de regras de firewall
-# (allow-grpc-internal / deny-grpc-external) faz no GCP.
+# Repare no que NÃO publica porta: cards, expenses e db. Na nuvem o mesmo
+# isolamento vem do IAM, que só deixa a conta de serviço do Gateway invocar
+# os microsserviços.
 
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: expenses
-      POSTGRES_USER: expenses_app
-      POSTGRES_PASSWORD: expenses_local_password
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: senha-local-do-compose
     volumes:
       - db-data:/var/lib/postgresql/data
+      - ./infra/roles-dev.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+      - ./infra/schema.sql:/docker-entrypoint-initdb.d/20-schema.sql:ro
     healthcheck:
-      # Sem isto os microsserviços subiriam antes do banco aceitar conexão e
-      # morreriam na primeira consulta.
-      test: ["CMD-SHELL", "pg_isready -U expenses_app -d expenses"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d expenses"]
       interval: 3s
       timeout: 3s
       retries: 20
 
   cards:
-    build: .
-    working_dir: /app/server
-
-    command: python cards_service.py --host 0.0.0.0
-    environment: &db-env
+    build: { context: ., dockerfile: build/cards.Dockerfile }
+    environment:
       PGHOST: db
       PGPORT: "5432"
       PGDATABASE: expenses
-      PGUSER: expenses_app
-      PGPASSWORD: expenses_local_password
+      MANAGED_SCHEMA: "true"
+      PGUSER: cards_app
+      PGPASSWORD: senha-local-do-compose
     depends_on:
-      db:
-        condition: service_healthy
+      db: { condition: service_healthy }
 
   expenses:
-    build: .
-    working_dir: /app/server
-    command: python expenses_service.py --host 0.0.0.0
+    build: { context: ., dockerfile: build/expenses.Dockerfile }
     environment:
-      <<: *db-env
-      CARDS_ADDR: cards:50052
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: expenses
+      MANAGED_SCHEMA: "true"
+      PGUSER: expenses_app
+      PGPASSWORD: senha-local-do-compose
+      CARDS_ADDR: cards:8080
     depends_on:
-      db:
-        condition: service_healthy
-      cards:
-        condition: service_started
+      db: { condition: service_healthy }
+      cards: { condition: service_started }
 
   gateway:
-    build: .
-    working_dir: /app/gateway
-    command: python -m uvicorn app:app --host 0.0.0.0 --port 8000
+    build: { context: ., dockerfile: build/gateway.Dockerfile }
     environment:
-      CARDS_ADDR: cards:50052
-      EXPENSES_ADDR: expenses:50051
+      CARDS_ADDR: cards:8080
+      EXPENSES_ADDR: expenses:8080
+      # O Gateway é dono da tabela de usuários, e só dela.
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: expenses
+      MANAGED_SCHEMA: "true"
+      PGUSER: gateway_app
+      PGPASSWORD: senha-local-do-compose
       JWT_SECRET: segredo-local-do-compose-nao-use-em-producao
-      GATEWAY_USER: demo
-      GATEWAY_PASSWORD: demo-password
-      # Opcional: exporte ANTHROPIC_API_KEY no seu shell antes do "up" para
-      # habilitar a interpretação em linguagem natural.
+      BOOTSTRAP_USER: demo
+      BOOTSTRAP_PASSWORD: demo-password
+      # Opcional: exporte ANTHROPIC_API_KEY antes do "up" para ligar a
+      # interpretação por modelo em vez das regras locais.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5}
-    # Publicada só para você poder abrir /docs direto; a interface web não
-    # precisa dela, porque fala com o Gateway pelo nginx do container "web".
-    ports:
-      - "8000:8000"
+    # Publicada só para abrir /docs direto; a interface fala com o Gateway
+    # através do nginx do contêiner "web".
+    ports: ["8000:8080"]
     depends_on:
-      - cards
-      - expenses
+      db: { condition: service_healthy }
+      cards: { condition: service_started }
+      expenses: { condition: service_started }
 
   web:
-    build: ./web
-    ports:
-      - "8080:80"
-    depends_on:
-      - gateway
+    build: { context: ., dockerfile: build/web.Dockerfile }
+    environment:
+      PORT: "8080"
+      GATEWAY_URL: http://gateway:8080
+      GATEWAY_HOST: gateway
+    ports: ["8080:8080"]
+    depends_on: [gateway]
 
 volumes:
   db-data:

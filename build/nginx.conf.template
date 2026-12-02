@@ -1,0 +1,51 @@
+# Serve o frontend e repassa /api ao Gateway.
+#
+# Os ${...} são substituídos pelo envsubst quando o contêiner sobe, então a
+# mesma imagem serve o docker compose e o Cloud Run — muda só o ambiente.
+#
+#   PORT          porta de escuta (o Cloud Run define)
+#   GATEWAY_URL   origem completa do Gateway, com esquema
+#   GATEWAY_HOST  só o host, para o cabeçalho Host e o SNI
+
+server {
+    listen ${PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Os arquivos do build trazem hash no nome: podem ser cacheados para sempre.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    # Página única: /gastos e /diagnostico são rotas do React Router, não
+    # arquivos. O que não for arquivo cai no index.html.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass ${GATEWAY_URL}/;
+        proxy_http_version 1.1;
+
+        # O Cloud Run roteia pelo cabeçalho Host: mandar o do navegador faria
+        # a requisição chegar sem serviço de destino.
+        proxy_set_header Host ${GATEWAY_HOST};
+        # E o TLS precisa do mesmo nome no SNI, ou o handshake é recusado.
+        proxy_ssl_server_name on;
+        proxy_ssl_name ${GATEWAY_HOST};
+
+        proxy_set_header X-Real-IP       $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+    }
+}

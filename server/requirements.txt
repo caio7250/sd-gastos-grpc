@@ -1,5 +1,6 @@
 grpcio>=1.60
-grpcio-tools>=1.60
+# Os stubs gerados importam google.protobuf; o grpcio sozinho não o traz.
+protobuf>=4.25
 psycopg[binary]>=3.1
 # Pool de conexões: sem ele, uma conexão única serializa todas as consultas.
 psycopg-pool>=3.2

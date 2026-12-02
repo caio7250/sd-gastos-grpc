@@ -1,0 +1,9 @@
+# Ferramentas de desenvolvimento, fora das imagens de produção.
+#
+# O grpcio-tools compila o .proto e pesa mais de 100 MB. Nos contêineres ele
+# vive só no estágio de build; aqui ele é necessário porque o
+# generate_stubs.sh roda na máquina de quem desenvolve.
+grpcio-tools>=1.60
+
+# O TestClient do FastAPI, usado pelo gateway/test_gateway.py.
+httpx>=0.27

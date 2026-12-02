@@ -74,6 +74,12 @@ class _Store:
         self._lock = threading.Lock()
 
     def _create_schema(self):
+        # Em produção o esquema vem de infra/schema.sql, aplicado por quem
+        # administra o banco. O usuário do serviço não tem permissão de criar
+        # tabela — e é justamente isso que se quer: um serviço comprometido
+        # não altera o esquema.
+        if os.environ.get("MANAGED_SCHEMA", "").lower() in ("1", "true", "yes"):
+            return
         id_column = ("SERIAL PRIMARY KEY" if self._postgres
                      else "INTEGER PRIMARY KEY AUTOINCREMENT")
         for statement in self.SCHEMA:
@@ -229,6 +235,8 @@ class ExpenseStore(_Store):
     def _create_schema(self):
         if self._postgres:
             super()._create_schema()
+            return
+        if os.environ.get("MANAGED_SCHEMA", "").lower() in ("1", "true", "yes"):
             return
         # O SQLite não tem ADD COLUMN IF NOT EXISTS; nos testes a tabela
         # sempre nasce com a coluna, então as migrações não se aplicam.
