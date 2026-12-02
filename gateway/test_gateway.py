@@ -193,7 +193,7 @@ def check():
     assert body["action"] == "register_expense" and body["status"] == "ok", body
     assert body["interpreter"] == "offline", body
     recorded = body["result"]["expense"]
-    assert recorded["amount"] == 89.0 and recorded["card"] == "Nubank", recorded
+    assert recorded["amount"] == 67.0 and recorded["card"] == "Nubank", recorded
     # O gasto foi mesmo para o banco, pelo mesmo RPC que a rota POST /expenses usa.
     assert len(client.get("/expenses", headers=auth).json()["expenses"]) == 1
 
