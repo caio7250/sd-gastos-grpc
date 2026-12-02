@@ -47,10 +47,6 @@
 \setLayout{vertical}
 \begin{frame}{Roteiro}
     \tableofcontents
-
-    \vspace{1.0em}
-    {\small Caio abre com a arquitetura, Gabriel mostra o sistema no ar e
-    Murilo fecha com resiliência e engenharia.}
 \end{frame}
 
 
@@ -162,21 +158,10 @@
 
 \vspace{0.2em}
 \begin{block}{}
-    Nenhuma máquina virtual. É o que vamos mostrar no console agora.
+    Nenhuma máquina virtual: a lista de instâncias do Compute Engine
+    está vazia.
 \end{block}
 
-\end{frame}
-
-%----------------------------------------------------------------------
-\setLayout{blank}
-\setBGColor{UFGBlue}
-\begin{frame}{}
-    \frametitle{Ao vivo: o console}
-    \vspace{1.2em}
-    \begin{itemize}
-        \item Compute Engine — a lista de instâncias está vazia
-        \item Cloud Run — os quatro serviços, cada um com sua URL
-    \end{itemize}
 \end{frame}
 
 
@@ -185,13 +170,13 @@
 \section[DarkGreen]{Demonstração}
 
 \setLayout{vertical}
-\begin{frame}{O que vamos mostrar}
+\begin{frame}{O fluxo demonstrado}
 
     \begin{itemize}
-        \item Criar uma conta e entrar — autenticação multiusuário
-        \item Lançar um gasto pela interface
-        \item Encontrar esse gasto no banco, pelo Cloud SQL Studio
-        \item Seguir a requisição nos três serviços, no Cloud Logging
+        \item Cadastro de conta e autenticação multiusuário
+        \item Lançamento de um gasto pela interface
+        \item O mesmo gasto, lido no banco pelo Cloud SQL Studio
+        \item A requisição seguida nos três serviços, no Cloud Logging
     \end{itemize}
 
     \vspace{0.4em}
@@ -242,19 +227,6 @@
         história toda.
     \end{block}
 
-\end{frame}
-
-%----------------------------------------------------------------------
-\setLayout{blank}
-\setBGColor{DarkGreen}
-\begin{frame}{}
-    \frametitle{Ao vivo: o sistema}
-    \vspace{1.2em}
-    \begin{itemize}
-        \item Conta nova, gasto novo, painel
-        \item A linha no Cloud SQL Studio
-        \item O mesmo identificador, nos três serviços
-    \end{itemize}
 \end{frame}
 
 
@@ -332,16 +304,24 @@
 \end{frame}
 
 %----------------------------------------------------------------------
-\setLayout{blank}
-\setBGColor{DarkOrange}
-\begin{frame}{}
-    \frametitle{Ao vivo: derrubando um serviço}
-    \vspace{1.2em}
+\setLayout{vertical}
+\begin{frame}{O experimento de falha}
+
+    A permissão \texttt{run.invoker} do serviço de Gastos sobre o de
+    Cartões é removida. Para o sistema, Cartões deixa de existir.
+
     \begin{itemize}
-        \item Tiramos do Gateway a permissão de chamar Cartões
-        \item Registrar gasto dá 503; consultar e o painel seguem em pé
-        \item Devolvemos a permissão: 201, e sem duplicata no banco
+        \item Registrar um gasto: três tentativas e depois 503
+        \item Consultar gastos e totais: 200, sem alteração
+        \item Com a permissão de volta: 201, e sem duplicata no banco
     \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{}
+        A ausência de duplicata é a chave de idempotência funcionando: as
+        três tentativas carregaram a mesma chave.
+    \end{block}
+
 \end{frame}
 
 
@@ -447,6 +427,44 @@
 \begin{block}{}
     As mesmas URLs estão no relatório, na tabela da seção 6.
 \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Conclusão}
+
+    \begin{itemize}
+        \item Quatro serviços gerenciados no Cloud Run, nenhuma VM
+        \item Retry com idempotência tolera a queda de um microsserviço
+        \item Um usuário de banco por serviço, com permissão só na sua tabela
+        \item Segredos no Secret Manager, fora do repositório
+    \end{itemize}
+
+    \vspace{0.4em}
+    \begin{block}{Trabalhos futuros}
+        Separar os dados em bancos distintos, já que as permissões por
+        serviço deixam o caminho pronto.
+    \end{block}
+
+\end{frame}
+
+%----------------------------------------------------------------------
+\setLayout{vertical}
+\begin{frame}{Referências}
+
+    \begin{itemize}
+        \item Google Cloud. \textit{Cloud Run documentation}.
+              \texttt{\footnotesize cloud.google.com/run/docs}
+        \item Google Cloud. \textit{Cloud SQL for PostgreSQL}.
+              \texttt{\footnotesize cloud.google.com/sql/docs/postgres}
+        \item gRPC Authors. \textit{gRPC documentation}.
+              \texttt{\footnotesize grpc.io/docs}
+        \item Google. \textit{Protocol Buffers documentation}.
+              \texttt{\footnotesize protobuf.dev}
+        \item OWASP. \textit{Password Storage Cheat Sheet}.
+              \texttt{\footnotesize cheatsheetseries.owasp.org}
+    \end{itemize}
 
 \end{frame}
 

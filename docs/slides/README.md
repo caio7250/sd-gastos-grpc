@@ -27,6 +27,6 @@ Ou suba esta pasta inteira no Overleaf e compile por lá.
 
 ## As URLs dos serviços
 
-A tabela da página 23 lê quatro macros definidas no preâmbulo. Depois do
+A tabela da página 21 lê quatro macros definidas no preâmbulo. Depois do
 deploy, `bash infra/relatorio.sh` as preenche com as URLs reais lidas do
 Cloud Run — é só recompilar.

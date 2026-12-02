@@ -1,18 +1,19 @@
 # Roteiro da apresentação — 15 minutos, três pessoas
 
+Este arquivo é nosso, não entra na entrega. Os slides
+(`docs/slides/apresentacao.pdf`) não dizem quem fala o quê; a divisão está
+aqui.
+
 Passar de 15 minutos zera o quesito. O roteiro abaixo fecha em **13**,
 deixando dois de folga para a troca de quem fala e para uma pergunta no
-meio. Cada parte tem cinco minutos; quem estiver atrasado corta a última
-fala da sua parte, nunca a demonstração.
-
-Os slides são `docs/slides/apresentacao.pdf`. Os números abaixo são as
-páginas do PDF.
+meio. Quem estiver atrasado corta a última fala da sua parte, nunca a
+demonstração.
 
 | Parte | Quem | Páginas | Tempo | Assunto |
 |---|---|---|---|---|
-| 1 | **Caio Oliveira** | 1 a 8 | 0:00 – 4:30 | O sistema, a arquitetura e a prova de que não há VM |
-| 2 | **Gabriel Tavares** | 9 a 13 | 4:30 – 9:00 | A demonstração ao vivo e os logs |
-| 3 | **Murilo Rodrigues** | 14 a 24 | 9:00 – 13:00 | Resiliência, engenharia e fechamento |
+| 1 | **Caio Oliveira** | 1 a 7 | 0:00 – 4:30 | O sistema, a arquitetura e a prova de que não há VM |
+| 2 | **Gabriel Tavares** | 8 a 11 | 4:30 – 9:00 | A demonstração ao vivo e os logs |
+| 3 | **Murilo Rodrigues** | 12 a 24 | 9:00 – 13:00 | Resiliência, engenharia e fechamento |
 
 ---
 
@@ -84,41 +85,41 @@ Aponte no diagrama enquanto fala.
 > O que sobrou para a gente foi a aplicação. É isso que 'gerenciado'
 > significa na prática."
 
-## Página 8 · Ao vivo: o console — 60s
+## Ainda na página 7, vá para o console — 60s
 
-**Vá para a aba do Compute Engine.**
+**Aba do Compute Engine.**
 
 > "Esta é a lista de instâncias de VM do projeto. Está vazia. As cinco VMs
 > do trabalho anterior foram excluídas."
 
-**Vá para a aba do Cloud Run.**
+**Aba do Cloud Run.**
 
-> "E estes são os quatro serviços. Cada um com a sua URL HTTPS, emitida pelo
-> Google. Gabriel vai usar essas URLs agora."
+> "E estes são os quatro serviços, cada um com a sua URL HTTPS emitida pelo
+> Google."
 
-*Passa para o Gabriel.*
+*Volte para os slides e passe para o Gabriel.*
 
 ---
 
 # Parte 2 — Gabriel Tavares · 4:30 a 9:00
 
-## Página 10 · O que vamos mostrar — 30s
+## Página 9 · O fluxo demonstrado — 30s
 
-> "Vou criar uma conta, lançar um gasto, achar esse gasto no banco e depois
-> seguir essa mesma requisição nos logs dos três serviços. Tudo pela URL
-> pública: nada de `localhost`, nada de SSH."
+> "O que vem agora é uma conta criada na hora, um gasto lançado pela
+> interface, esse mesmo gasto lido no banco, e a requisição seguida nos
+> logs dos três serviços. Tudo pela URL pública: nada de `localhost`, nada
+> de SSH."
 
-## Página 11 · Como um clique vira uma linha — 40s
+## Página 10 · Como um clique vira uma linha — 40s
 
 > "O que acontece entre clicar e gravar: o navegador faz um POST, o Gateway
 > valida e traduz para Protocol Buffers — que é um formato binário, com o
 > contrato declarado num arquivo `.proto` —, Gastos confere o cartão com
 > Cartões, e só então grava."
 
-## Página 13 → a interface · Ao vivo — 150s
+## Depois da página 10, vá para a interface — 150s
 
-**Na interface. Aponte a URL primeiro:** é `https://…run.app`, certificado
-do Google.
+Aponte a URL primeiro: é `https://…run.app`, certificado do Google.
 
 1. **Criar conta** ao vivo, com um nome qualquer, e entrar.
 
@@ -141,10 +142,10 @@ do Google.
 
    > "Está no banco. Persistência real, num Cloud SQL gerenciado."
 
-## Página 12 → Cloud Logging · Ao vivo — 70s
+## Página 11 · Seguindo uma requisição, e o Cloud Logging — 70s
 
-**No Cloud Logging**, procure o identificador da requisição que acabou de
-acontecer.
+Volte ao slide, fale, e então vá para o **Cloud Logging** e procure o
+identificador da requisição que acabou de acontecer.
 
 > "O Gateway dá um identificador a cada requisição e manda ele junto em toda
 > chamada gRPC. Gastos repassa para Cartões. Os três serviços registram a
@@ -159,10 +160,10 @@ acontecer.
 
 # Parte 3 — Murilo Rodrigues · 9:00 a 13:00
 
-Esta é a parte que vale mais nota. Se o tempo apertar, corte a página 22,
-nunca a demonstração da página 18.
+Esta é a parte que vale mais nota. Se o tempo apertar, corte a página 20,
+nunca a demonstração da página 16.
 
-## Página 15 · Repetir a chamada que falhou — 40s
+## Página 13 · Repetir a chamada que falhou — 40s
 
 > "O Gateway repete uma chamada gRPC que falhou por transporte: serviço
 > indisponível, prazo estourado ou recusa por carga. Três tentativas,
@@ -172,7 +173,7 @@ nunca a demonstração da página 18.
 > a primeira chamada depois de um tempo parado pode pegar a instância ainda
 > subindo."
 
-## Página 16 · Repetir só onde é seguro — 50s
+## Página 14 · Repetir só onde é seguro — 50s
 
 > "Só que repetir cegamente é perigoso. Se a primeira tentativa já tinha
 > gravado e só a resposta se perdeu, a segunda criaria um gasto duplicado.
@@ -184,9 +185,14 @@ nunca a demonstração da página 18.
 > No trabalho 2 nós respondemos que não dava para repetir essa chamada. Essa
 > é a resposta que faltava."
 
-## Página 18 → terminal · Ao vivo — 100s
+## Página 15 · Com Cartões fora do ar — 20s
 
-**No terminal**, cole o comando (troque o projeto):
+> "O que acontece quando o serviço de Cartões some: o que depende dele
+> recusa, o que não depende continua servindo. Isso é degradação parcial."
+
+## Página 16 → terminal · A demonstração — 100s
+
+Fale o slide e vá para o **terminal**. Cole o comando (troque o projeto):
 
 ```bash
 gcloud run services remove-iam-policy-binding cards --region=us-central1 \
@@ -205,7 +211,7 @@ gcloud run services remove-iam-policy-binding cards --region=us-central1 \
 **Ainda na interface, consulte os gastos e abra o painel.**
 
 > "Continuam funcionando. A falha ficou contida no que realmente depende do
-> serviço que sumiu. Isso é degradação parcial, não indisponibilidade."
+> serviço que sumiu."
 
 **No Cloud Logging**, mostre as três tentativas com espera crescente.
 
@@ -215,12 +221,7 @@ registre o gasto de novo.
 > "201. E no banco não tem duplicata — é a chave de idempotência fazendo o
 > trabalho dela."
 
-## Página 17 · Degradação parcial — 20s
-
-> "Resumindo o que acabou de acontecer: o que precisa de Cartões recusa, o
-> que não precisa continua servindo."
-
-## Página 20 · Uma imagem por serviço — 40s
+## Página 18 · Uma imagem por serviço — 40s
 
 > "Cada serviço tem o seu Dockerfile, em dois estágios. O compilador do
 > Protocol Buffers pesa mais de 100 MB e só serve para gerar código: ele
@@ -229,19 +230,19 @@ registre o gasto de novo.
 > Saímos de uma imagem única de 360 MB para 238 por microsserviço e 76 no
 > frontend. E todas rodam como usuário sem privilégio, não como root."
 
-## Página 21 · Segurança — 30s
+## Página 19 · Segurança — 30s
 
 > "As senhas são geradas no deploy e guardadas no Secret Manager — não estão
 > no código nem em `.env`. Cada serviço tem o seu usuário de banco, com
 > permissão só na sua tabela. E as senhas de login são Argon2id: a senha em
 > texto nunca chega ao banco."
 
-## Página 22 · O retorno do trabalho 2 — 30s
+## Página 20 · O retorno do trabalho 2 — 30s
 
 > "Os cinco pontos que o professor apontou no trabalho 2 estão todos nesta
 > tabela, com o que fizemos em cada um."
 
-## Páginas 23 e 24 · Fechamento — 30s
+## Páginas 21, 22 e 24 · Fechamento — 30s
 
 > "As URLs dos quatro serviços estão aqui e no relatório.
 >
