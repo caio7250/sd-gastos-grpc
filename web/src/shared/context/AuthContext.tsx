@@ -7,6 +7,7 @@ interface AuthState {
     username: string | null
     authenticated: boolean
     signIn: (username: string, password: string) => Promise<void>
+    signUp: (username: string, password: string) => Promise<void>
     signOut: () => void
     expiredMessage: string | null
     clearExpiredMessage: () => void
@@ -30,6 +31,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setExpiredMessage(null)
     }, [])
 
+    const signUp = useCallback(async (user: string, password: string) => {
+        await gateway.createAccount(user, password)
+        await signIn(user, password)
+    }, [signIn])
+
     const signOut = useCallback(() => {
         setToken(null)
         sessionStorage.removeItem(USER_KEY)
@@ -50,10 +56,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         username,
         authenticated: Boolean(username && getToken()),
         signIn,
+        signUp,
         signOut,
         expiredMessage,
         clearExpiredMessage: () => setExpiredMessage(null),
-    }), [username, signIn, signOut, expiredMessage])
+    }), [username, signIn, signUp, signOut, expiredMessage])
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

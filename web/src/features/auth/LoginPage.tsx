@@ -7,13 +7,22 @@ import { Button, Input } from '@/shared/ui/forms'
 import { Alert } from '@/shared/ui/feedback'
 import './LoginPage.css'
 
+const SENHA_MINIMA = 8
+
 const LoginPage: React.FC = () => {
-    const { signIn, expiredMessage, clearExpiredMessage } = useAuth()
+    const { signIn, signUp, expiredMessage, clearExpiredMessage } = useAuth()
+    const [criando, setCriando] = useState(false)
     const [username, setUsername] = useState('')
     const [password, setPassword] = useState('')
     const [showPassword, setShowPassword] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [loading, setLoading] = useState(false)
+
+    const alternar = () => {
+        setCriando(!criando)
+        setError(null)
+        clearExpiredMessage()
+    }
 
     const submit = async (event: React.FormEvent) => {
         event.preventDefault()
@@ -22,18 +31,25 @@ const LoginPage: React.FC = () => {
             setError('Preencha usuário e senha.')
             return
         }
+        if (criando && password.length < SENHA_MINIMA) {
+            setError(`A senha precisa ter pelo menos ${SENHA_MINIMA} caracteres.`)
+            return
+        }
 
         setLoading(true)
         setError(null)
         try {
-            await signIn(username.trim(), password)
+            await (criando ? signUp(username.trim(), password)
+                           : signIn(username.trim(), password))
         } catch (failure) {
-            if (failure instanceof ApiError && failure.status === 401) {
+            if (failure instanceof ApiError && failure.status === 409) {
+                setError('Esse nome de usuário já está em uso.')
+            } else if (failure instanceof ApiError && failure.status === 401) {
                 setError('Usuário ou senha inválidos.')
             } else if (failure instanceof ApiError && failure.status === 0) {
                 setError('Não foi possível conectar. Verifique sua conexão e tente de novo.')
             } else {
-                setError(failure instanceof Error ? failure.message : 'Falha no login.')
+                setError(failure instanceof Error ? failure.message : 'Não foi possível entrar.')
             }
         } finally {
             setLoading(false)
@@ -57,7 +73,7 @@ const LoginPage: React.FC = () => {
                 <form className="login-form" onSubmit={submit}>
                     <div className="login-form-head">
                         <LockKeyhole size={20} />
-                        <h1>Entrar</h1>
+                        <h1>{criando ? 'Criar conta' : 'Entrar'}</h1>
                     </div>
 
                     {expiredMessage && <Alert variant="warning">{expiredMessage}</Alert>}
@@ -76,7 +92,7 @@ const LoginPage: React.FC = () => {
                         label="Senha"
                         type={showPassword ? 'text' : 'password'}
                         placeholder="••••••••"
-                        autoComplete="current-password"
+                        autoComplete={criando ? 'new-password' : 'current-password'}
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
                         disabled={loading}
@@ -93,11 +109,21 @@ const LoginPage: React.FC = () => {
                             </span>
                         }
                         iconPosition="right"
+                        helperText={criando
+                            ? `Pelo menos ${SENHA_MINIMA} caracteres.`
+                            : undefined}
                     />
 
                     <Button type="submit" fullWidth size="lg" isLoading={loading}>
-                        Entrar
+                        {criando ? 'Criar conta e entrar' : 'Entrar'}
                     </Button>
+
+                    <p className="login-alternar">
+                        {criando ? 'Já tem conta?' : 'Ainda não tem conta?'}{' '}
+                        <button type="button" onClick={alternar} disabled={loading}>
+                            {criando ? 'Entrar' : 'Criar uma'}
+                        </button>
+                    </p>
                 </form>
             </main>
         </div>

@@ -95,6 +95,10 @@ export interface Token {
     expires_in: number
 }
 
+export const createAccount = (username: string, password: string) =>
+    api.post<{ username: string }>('/auth/register', { username, password },
+        { auth: 'none' })
+
 export const login = (username: string, password: string) =>
     api.post<Token>('/auth/token', { username, password }, { auth: 'none' })
 
