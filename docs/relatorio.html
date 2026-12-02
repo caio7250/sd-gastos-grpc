@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Relatório Técnico — Trabalho Final</title>
+<style>
+  @page { size: A4; margin: 13mm 13mm; }
+
+  :root {
+    --tinta:   #0E1726;
+    --tinta-2: #33445C;
+    --fraca:   #5A6B82;
+    --linha:   #D8E0E9;
+    --acento:  #0B7F76;
+    --ok:      #0E7A47;
+    --alerta:  #9A5B06;
+    --erro:    #B3283C;
+    --fundo-2: #F4F7FA;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    font-family: "Liberation Sans", system-ui, Arial, sans-serif;
+    font-size: 9.6pt;
+    line-height: 1.40;
+    color: var(--tinta-2);
+    background: #fff;
+  }
+
+  code, .mono { font-family: "Liberation Mono", "DejaVu Sans Mono", monospace; }
+  h1, h2, h3 { color: var(--tinta); margin: 0; }
+
+  .capa { border-bottom: 2px solid var(--tinta); padding-bottom: 10px; margin-bottom: 14px; }
+  .capa .disciplina {
+    font-size: 8pt; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--acento); font-weight: bold; margin-bottom: 5px;
+  }
+  .capa h1 { font-size: 19pt; letter-spacing: -0.3px; line-height: 1.15; }
+  .capa .sub { margin-top: 3px; font-size: 10pt; color: var(--fraca); }
+  .capa .autores { margin-top: 8px; font-size: 9.5pt; color: var(--tinta); font-weight: bold; }
+
+  .link {
+    border: 1px solid var(--acento); background: #F0FAF8;
+    padding: 7px 10px; margin-bottom: 14px; font-size: 9.5pt;
+  }
+  .link strong { color: var(--acento); }
+  .link a { color: var(--tinta); text-decoration: none; font-weight: bold; }
+
+  h2 {
+    font-size: 12pt; margin: 13px 0 6px;
+    padding-bottom: 4px; border-bottom: 1px solid var(--linha);
+  }
+  h2 .n { color: var(--acento); font-family: "Liberation Mono", monospace; font-size: 10pt; }
+  h3 { font-size: 9.8pt; margin: 10px 0 4px; }
+
+  p { margin: 0 0 7px; }
+  ul { margin: 0 0 7px; padding-left: 17px; }
+  li { margin-bottom: 3px; }
+
+  figure { margin: 0 0 10px; page-break-inside: avoid; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption {
+    margin-top: 5px; font-size: 8pt; color: var(--fraca);
+    border-top: 1px solid var(--linha); padding-top: 4px;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 8.6pt;
+          margin-bottom: 9px; page-break-inside: avoid; }
+  th {
+    text-align: left; padding: 5px 7px; border-bottom: 1.5px solid var(--tinta);
+    font-size: 7.2pt; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fraca);
+  }
+  td { padding: 4px 7px; border-bottom: 1px solid var(--linha); vertical-align: top; }
+  td code { font-size: 8.2pt; }
+
+  .st { display: inline-block; font-family: "Liberation Mono", monospace;
+        font-size: 7.6pt; font-weight: bold; padding: 0 3px; border: 1px solid; }
+  .st.ok { color: var(--ok); border-color: var(--ok); }
+  .st.al { color: var(--alerta); border-color: var(--alerta); }
+  .st.er { color: var(--erro); border-color: var(--erro); }
+
+  .nota {
+    border-left: 2px solid var(--acento); background: var(--fundo-2);
+    padding: 6px 9px; font-size: 9pt; margin-bottom: 9px; page-break-inside: avoid;
+  }
+  .nota > :last-child { margin-bottom: 0; }
+
+  pre {
+    background: var(--fundo-2); border: 1px solid var(--linha);
+    padding: 6px 8px; font-family: "Liberation Mono", monospace;
+    font-size: 8pt; line-height: 1.45; margin: 0 0 9px; overflow-x: auto;
+  }
+
+  .duas { display: flex; gap: 14px; }
+  .duas > * { flex: 1; min-width: 0; }
+
+  .rodape { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--linha);
+            font-size: 8pt; color: var(--fraca); }
+</style>
+</head>
+<body>
+
+<header class="capa">
+  <div class="disciplina">Sistemas Distribuídos · Trabalho Final</div>
+  <h1>Migração de uma arquitetura de microsserviços para serviços gerenciados no GCP</h1>
+  <div class="sub">Controle de gastos pessoais: React, API Gateway FastAPI, dois microsserviços gRPC e PostgreSQL</div>
+  <div class="autores">Gabriel Tavares dos Santos · Caio Gabriel Alves de Oliveira · Murilo Rodrigues Santos</div>
+</header>
+
+<div class="link">
+  <strong>Código-fonte:</strong>
+  <a href="https://github.com/murilorrs/sd-gastos-grpc">github.com/murilorrs/sd-gastos-grpc</a>
+  <span style="font-size:8.6pt;color:var(--fraca)">
+    — Dockerfiles em <code>build/</code>, scripts de build e deploy em
+    <code>infra/</code>, migrações em <code>infra/schema.sql</code>,
+    contrato em <code>proto/expenses.proto</code>
+  </span>
+</div>
+
+<h2><span class="n">1</span> &nbsp;Domínio e motivação</h2>
+
+<p>
+  O sistema registra gastos pessoais por cartão. Um gasto pertence sempre a um
+  <strong>cartão</strong>, que é a dupla (nome, método de pagamento) — "Nubank
+  crédito" e "Nubank débito" são registros distintos, o que permite responder
+  "quanto gastei no Nubank no crédito" sem ambiguidade.
+</p>
+
+<p>
+  O domínio foi escolhido por separar com clareza duas responsabilidades que
+  mudam por motivos diferentes: <em>quais cartões existem</em> e <em>o que foi
+  gasto</em>. Essa fronteira justifica dois microsserviços de verdade, cada um
+  dono da sua tabela, em vez de uma divisão artificial. E força uma
+  dependência real entre eles: antes de gravar um gasto, o serviço de Gastos
+  precisa perguntar ao de Cartões se aquele cartão existe — é essa chamada que
+  torna o comportamento sob falha algo observável, e não hipotético.
+</p>
+
+<p>
+  Ao longo da disciplina o sistema passou de um cliente de terminal com gRPC
+  (Trabalho 1) para uma camada web com API Gateway em cinco VMs (Trabalho 2).
+  Esta etapa elimina as VMs: o mesmo sistema agora roda inteiramente em
+  serviços gerenciados, sem nenhuma máquina para administrar, atualizar ou
+  manter ligada.
+</p>
+
+<h2><span class="n">2</span> &nbsp;Arquitetura</h2>
+
+<figure>
+<svg viewBox="0 0 740 300" role="img"
+     aria-label="Arquitetura no GCP: o navegador acessa por HTTPS o serviço web no Cloud Run, que serve o frontend React e repassa /api ao API Gateway; o Gateway chama por gRPC os serviços cards e expenses, também no Cloud Run e protegidos por IAM; expenses chama cards; os três acessam o Cloud SQL.">
+  <defs>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#33445C"/>
+    </marker>
+    <marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0B7F76"/>
+    </marker>
+  </defs>
+
+  <rect x="150" y="34" width="586" height="226" rx="4" fill="none" stroke="#B9C6D4" stroke-dasharray="5 4"/>
+  <text x="162" y="50" font-size="9" fill="#5A6B82" font-weight="bold">Google Cloud Platform — serviços gerenciados</text>
+
+  <rect x="4" y="96" width="126" height="46" rx="3" fill="#fff" stroke="#33445C" stroke-width="1.4"/>
+  <text x="67" y="116" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#0E1726">Navegador</text>
+  <text x="67" y="131" text-anchor="middle" font-size="8.5" fill="#5A6B82">do usuário</text>
+  <line x1="130" y1="119" x2="170" y2="119" stroke="#33445C" stroke-width="1.4" marker-end="url(#s)"/>
+  <text x="150" y="112" text-anchor="middle" font-size="8" fill="#33445C">HTTPS</text>
+
+  <rect x="172" y="62" width="160" height="56" rx="3" fill="#fff" stroke="#33445C" stroke-width="1.4"/>
+  <text x="182" y="78" font-size="8" fill="#5A6B82">Cloud Run · público</text>
+  <text x="182" y="94" font-size="10.5" font-weight="bold" fill="#0E1726">web</text>
+  <text x="182" y="109" font-size="8.3" fill="#33445C">nginx + build React · proxy /api</text>
+
+  <rect x="172" y="132" width="160" height="62" rx="3" fill="#F0FAF8" stroke="#0B7F76" stroke-width="1.5"/>
+  <text x="182" y="148" font-size="8" fill="#0B7F76">Cloud Run · público</text>
+  <text x="182" y="164" font-size="10.5" font-weight="bold" fill="#0B7F76">gateway</text>
+  <text x="182" y="178" font-size="8.3" fill="#0B7F76">FastAPI · JWT (401) · valida (400)</text>
+  <text x="182" y="189" font-size="8.3" fill="#0B7F76">JSON → Protocol Buffers</text>
+
+  <line x1="252" y1="118" x2="252" y2="130" stroke="#33445C" stroke-width="1.4" marker-end="url(#s)"/>
+
+  <rect x="368" y="62" width="168" height="58" rx="3" fill="#fff" stroke="#33445C" stroke-width="1.4"/>
+  <text x="378" y="78" font-size="8" fill="#5A6B82">Cloud Run · IAM</text>
+  <text x="378" y="94" font-size="10.5" font-weight="bold" fill="#0E1726">cards</text>
+  <text x="378" y="109" font-size="8" fill="#33445C">RegisterCard · ListCards · ValidateCard</text>
+
+  <rect x="368" y="140" width="168" height="58" rx="3" fill="#fff" stroke="#33445C" stroke-width="1.4"/>
+  <text x="378" y="156" font-size="8" fill="#5A6B82">Cloud Run · IAM</text>
+  <text x="378" y="172" font-size="10.5" font-weight="bold" fill="#0E1726">expenses</text>
+  <text x="378" y="186" font-size="8" fill="#33445C">RegisterExpense · Search · Summary · Update · Delete</text>
+
+  <line x1="332" y1="150" x2="364" y2="100" stroke="#0B7F76" stroke-width="1.5" marker-end="url(#sa)"/>
+  <line x1="332" y1="168" x2="364" y2="169" stroke="#0B7F76" stroke-width="1.5" marker-end="url(#sa)"/>
+  <text x="348" y="140" text-anchor="middle" font-size="8" fill="#0B7F76" font-weight="bold">gRPC</text>
+
+  <line x1="452" y1="138" x2="452" y2="124" stroke="#0B7F76" stroke-width="1.5" marker-end="url(#sa)"/>
+  <text x="462" y="134" font-size="7.6" fill="#0B7F76">ValidateCard</text>
+
+  <line x1="536" y1="92" x2="596" y2="92" stroke="#33445C" stroke-width="1.4" marker-end="url(#s)"/>
+  <line x1="536" y1="170" x2="596" y2="170" stroke="#33445C" stroke-width="1.4" marker-end="url(#s)"/>
+  <line x1="252" y1="194" x2="252" y2="232" stroke="#33445C" stroke-width="1.4"/>
+  <line x1="252" y1="232" x2="596" y2="232" stroke="#33445C" stroke-width="1.4" marker-end="url(#s)"/>
+  <text x="400" y="228" text-anchor="middle" font-size="7.6" fill="#5A6B82">tabela users (gateway_app)</text>
+  <text x="566" y="86" text-anchor="middle" font-size="7.6" fill="#5A6B82">cards_app</text>
+  <text x="566" y="164" text-anchor="middle" font-size="7.6" fill="#5A6B82">expenses_app</text>
+
+  <rect x="598" y="92" width="130" height="146" rx="3" fill="#fff" stroke="#33445C" stroke-width="1.5"/>
+  <text x="663" y="150" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#0E1726">Cloud SQL</text>
+  <text x="663" y="165" text-anchor="middle" font-size="8.8" fill="#5A6B82">PostgreSQL 16</text>
+  <text x="663" y="182" text-anchor="middle" font-size="7.6" fill="#5A6B82">socket Unix</text>
+
+  <rect x="4" y="196" width="126" height="54" rx="3" fill="#fff" stroke="#B9C6D4" stroke-dasharray="3 2"/>
+  <text x="67" y="214" text-anchor="middle" font-size="8.6" font-weight="bold" fill="#5A6B82">Secret Manager</text>
+  <text x="67" y="228" text-anchor="middle" font-size="7.6" fill="#5A6B82">senhas do banco,</text>
+  <text x="67" y="238" text-anchor="middle" font-size="7.6" fill="#5A6B82">JWT, bootstrap</text>
+  <line x1="130" y1="206" x2="170" y2="178" stroke="#B9C6D4" stroke-width="1.2" stroke-dasharray="3 2" marker-end="url(#s)"/>
+</svg>
+<figcaption>
+  Nenhuma VM. O frontend só alcança o Gateway; <code>cards</code> e
+  <code>expenses</code> têm URL HTTPS gerenciada mas exigem token de
+  identidade, e cada serviço conecta ao banco com o seu próprio usuário.
+</figcaption>
+</figure>
+
+<h2><span class="n">3</span> &nbsp;Tecnologias</h2>
+
+<table>
+  <thead><tr><th style="width:15%">Camada</th><th style="width:30%">Tecnologia</th><th>Papel e justificativa</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Frontend</strong></td><td>React 19, TypeScript, Vite; nginx</td>
+        <td>Interface com painel, CRUD de gastos e cartões, assistente em linguagem natural e tela de diagnóstico. O nginx serve o build e repassa <code>/api</code>, mantendo uma origem só — sem CORS.</td></tr>
+    <tr><td><strong>API Gateway</strong></td><td>FastAPI, Pydantic, PyJWT, Argon2</td>
+        <td>Ponto único de entrada. Validação por tipo gera o <span class="st er">400</span> sem código manual; a dependência de autenticação aplicada ao roteador inteiro gera o <span class="st al">401</span>.</td></tr>
+    <tr><td><strong>Microsserviços</strong></td><td>Python, grpcio, Protocol Buffers, psycopg</td>
+        <td>Dois serviços, um por agregado de dados. Contrato compartilhado em <code>.proto</code>, com um RPC em <em>server-streaming</em>.</td></tr>
+    <tr><td><strong>Banco</strong></td><td>Cloud SQL para PostgreSQL 16</td>
+        <td>Persistência real. Conexão por socket Unix montado pelo Cloud Run, com pool de conexões em cada instância.</td></tr>
+    <tr><td><strong>Execução</strong></td><td>Cloud Run, Artifact Registry, Secret Manager</td>
+        <td>HTTPS e escala automáticos, imagens versionadas por tag, segredos fora do código e fora do repositório.</td></tr>
+  </tbody>
+</table>
+
+<h3>Containerização</h3>
+
+<p>
+  Quatro imagens, uma por serviço, todas <em>multi-stage</em>. Nos três
+  serviços Python o <code>grpcio-tools</code> — que compila o
+  <code>.proto</code> e pesa mais de 100&nbsp;MB — vive apenas no estágio de
+  build: a imagem final recebe só os arquivos <code>.py</code> gerados. Os
+  contêineres rodam como usuário sem privilégios (uid 10001) e escutam na
+  porta indicada por <code>PORT</code>.
+</p>
+
+<table>
+  <thead><tr><th style="width:18%">Imagem</th><th style="width:16%">Tamanho</th><th style="width:22%">Base</th><th>Estágios</th></tr></thead>
+  <tbody>
+    <tr><td><code>cards</code></td><td>238 MB</td><td>python:3.12-slim</td><td>compilação dos stubs → runtime</td></tr>
+    <tr><td><code>expenses</code></td><td>238 MB</td><td>python:3.12-slim</td><td>compilação dos stubs → runtime</td></tr>
+    <tr><td><code>gateway</code></td><td>373 MB</td><td>python:3.12-slim</td><td>compilação dos stubs → runtime</td></tr>
+    <tr><td><code>web</code></td><td>76 MB</td><td>nginx-unprivileged:alpine</td><td>build Node → nginx</td></tr>
+  </tbody>
+</table>
+
+<p style="margin-top:-2px">
+  No trabalho anterior uma única imagem de 360&nbsp;MB servia os três processos
+  Python; separá-las e tirar o compilador do runtime reduziu os microsserviços
+  em 34%.
+</p>
+
+<h2><span class="n">4</span> &nbsp;Resiliência</h2>
+
+<p>
+  A estratégia parte de uma distinção: <strong>repetir uma chamada só é seguro
+  quando repeti-la não muda o resultado</strong>. Um retry cego sobre o
+  registro de um gasto criaria lançamentos duplicados toda vez que a resposta
+  se perdesse no caminho.
+</p>
+
+<h3>4.1 &nbsp;Retry com backoff, condicionado à idempotência</h3>
+
+<p>
+  O Gateway repete uma chamada gRPC que falhou por transporte
+  (<code>UNAVAILABLE</code>, <code>DEADLINE_EXCEEDED</code>,
+  <code>RESOURCE_EXHAUSTED</code>) até três vezes, esperando 0,2s e depois
+  0,4s. A espera crescente existe porque um serviço do Cloud Run que escalou
+  a zero leva um instante para subir, e insistir sem pausa não o acelera.
+</p>
+
+<p>
+  Para que o registro de gasto pudesse entrar nessa política, ele ganhou uma
+  <strong>chave de idempotência</strong>. O Gateway envia o id da requisição
+  em <code>request_id</code>; a coluna tem índice único, e o serviço devolve o
+  gasto já gravado quando a chave se repete. As três tentativas usam a mesma
+  chave, então, no pior caso — a primeira gravou e a resposta se perdeu —, a
+  segunda devolve exatamente o mesmo registro.
+</p>
+
+<pre>def call(name, rpc, request, stream=False, idempotent=True):
+    tentativas = RPC_ATTEMPTS if idempotent else 1
+    for tentativa in range(1, tentativas + 1):
+        try:
+            return rpc(request, timeout=RPC_TIMEOUT, metadata=(...))
+        except grpc.RpcError as error:
+            if error.code() not in _RETRYABLE or tentativa == tentativas:
+                raise HTTPException(_HTTP_STATUS.get(error.code(), 502), ...)
+            time.sleep(0.2 * (2 ** (tentativa - 1)))</pre>
+
+<h3>4.2 &nbsp;Degradação parcial</h3>
+
+<p>
+  Com o serviço de Cartões fora do ar, o de Gastos recusa gravar — prefere
+  recusar a registrar um gasto cujo cartão ninguém conferiu — e o Gateway
+  traduz isso em <span class="st er">503</span>. As operações que não dependem
+  de Cartões seguem respondendo: consultar gastos, somar por categoria e
+  autenticar continuam em <span class="st ok">200</span>. A falha fica contida
+  no que de fato depende do serviço ausente.
+</p>
+
+<div class="nota">
+  <p>
+    <strong>Demonstração.</strong> Com <code>docker compose stop cards</code>,
+    ou removendo a permissão <code>run.invoker</code> no Cloud Run, registrar
+    um gasto passa a responder 503 após as três tentativas — visíveis no log —
+    enquanto <code>GET /expenses</code> continua em 200. Ao restabelecer o
+    serviço, o próximo registro volta a 201, e o banco não contém duplicatas.
+  </p>
+</div>
+
+<h3>4.3 &nbsp;Rastreio e observabilidade</h3>
+
+<p>
+  Cada requisição HTTP recebe um identificador curto, enviado na metadata de
+  toda chamada gRPC e devolvido ao cliente em <code>X-Request-Id</code>. O
+  serviço de Gastos o repassa ao de Cartões, de modo que a mesma operação
+  aparece com o mesmo id nos três serviços — o que permite segui-la no Cloud
+  Logging com uma única consulta, mesmo com várias instâncias atendendo em
+  paralelo.
+</p>
+
+<pre>gateway   [45b51b84] RegisterExpense  JSON -&gt; protobuf 40 bytes
+expenses  [45b51b84] RegisterExpense  teclado 389.90 Nubank/credit
+cards     [45b51b84] ValidateCard     Nubank / credit</pre>
+
+<h3>4.4 &nbsp;Prazo em toda chamada e pool de conexões</h3>
+
+<p>
+  Toda chamada gRPC carrega um <em>deadline</em> de 10 segundos: sem prazo, um
+  serviço lento prenderia o Gateway junto com ele. No acesso ao banco, cada
+  instância mantém um pool de 1 a 5 conexões — antes havia uma conexão única
+  protegida por lock, que serializava consultas simultâneas mesmo com banco e
+  CPU livres.
+</p>
+
+<h2><span class="n">5</span> &nbsp;Segurança</h2>
+
+<table>
+  <thead><tr><th style="width:26%">Medida</th><th>Implementação</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Segredos fora do código</strong></td>
+        <td>Senhas do banco, segredo do JWT e senha inicial são gerados no deploy e guardados no <strong>Secret Manager</strong>. O Cloud Run os monta como variáveis de ambiente; nenhum valor é escrito em arquivo, passado em linha de comando ou versionado.</td></tr>
+    <tr><td><strong>Senhas de usuário</strong></td>
+        <td>Hash <strong>Argon2id</strong>. Um nome inexistente é verificado contra um hash descartável, gastando o mesmo tempo, para não revelar quais contas existem.</td></tr>
+    <tr><td><strong>Isolamento entre serviços</strong></td>
+        <td>Uma conta de serviço por microsserviço. <code>cards</code> e <code>expenses</code> exigem <code>roles/run.invoker</code>; só o Gateway e, para <code>cards</code>, o serviço de Gastos o possuem.</td></tr>
+    <tr><td><strong>Privilégio mínimo no banco</strong></td>
+        <td>Três usuários (<code>cards_app</code>, <code>expenses_app</code>, <code>gateway_app</code>), cada um com DML apenas na sua tabela. O esquema é aplicado por fora: nenhum serviço pode alterá-lo.</td></tr>
+    <tr><td><strong>Contêineres sem privilégio</strong></td>
+        <td>Os quatro processos rodam como usuário comum, não como root.</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">6</span> &nbsp;Serviços publicados</h2>
+
+<table>
+  <thead><tr><th style="width:14%">Serviço</th><th style="width:44%">URL pública HTTPS</th><th style="width:14%">Acesso</th><th>Função</th></tr></thead>
+  <tbody>
+    <tr><td><strong>web</strong></td><td class="mono" style="font-size:7.8pt">{{URL_WEB}}</td><td><span class="st ok">público</span></td><td>Interface</td></tr>
+    <tr><td><strong>gateway</strong></td><td class="mono" style="font-size:7.8pt">{{URL_GATEWAY}}</td><td><span class="st ok">público</span></td><td>Ponto único de entrada</td></tr>
+    <tr><td><strong>cards</strong></td><td class="mono" style="font-size:7.8pt">{{URL_CARDS}}</td><td><span class="st al">IAM</span></td><td>Microsserviço de Cartões</td></tr>
+    <tr><td><strong>expenses</strong></td><td class="mono" style="font-size:7.8pt">{{URL_EXPENSES}}</td><td><span class="st al">IAM</span></td><td>Microsserviço de Gastos</td></tr>
+  </tbody>
+</table>
+
+<p style="margin-top:-2px">
+  As URLs marcadas <span class="st al">IAM</span> existem e são gerenciadas
+  pelo Cloud Run, mas respondem <span class="st al">403</span> a quem não
+  apresenta um token de identidade válido — é o que impede o frontend, ou
+  qualquer outro cliente, de falar diretamente com os microsserviços.
+</p>
+
+<p>
+  Banco de dados: <code>{{CONEXAO_SQL}}</code> (Cloud SQL para PostgreSQL 16).
+  Imagens em <code>{{REGISTRY}}</code>.
+  <strong>Instâncias de Compute Engine ativas: {{VMS}}</strong> — a migração
+  para serviços gerenciados está completa.
+</p>
+
+<div class="rodape">
+  Relatório gerado em {{DATA}} a partir de <code>docs/relatorio.html</code>;
+  as URLs são lidas do projeto com <code>infra/relatorio.sh</code>.
+</div>
+
+</body>
+</html>
