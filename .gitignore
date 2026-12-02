@@ -1,16 +1,13 @@
 # Segredos
 .env
 
-# Stubs gerados por gerar_stubs.sh
+# Stubs gerados por generate_stubs.sh
 *_pb2.py
 *_pb2_grpc.py
 *_pb2.pyi
 
 # Banco local
 *.db
-
-# Configuração local da infraestrutura
-infra/config.sh
 
 # Frontend
 node_modules/
@@ -21,12 +18,6 @@ __pycache__/
 *.pyc
 .venv/
 
-# Temporários do deploy.sh (contêm a senha do banco)
-*.env.tmp
-server.env
-
-# Gerado pelo provision_gcp.sh (contém senhas)
-credenciais.txt
-
 # Gerado pelo infra/deploy.sh (contém a senha inicial)
 urls.txt
+credenciais.txt
