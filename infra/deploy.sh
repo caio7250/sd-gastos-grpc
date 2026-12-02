@@ -26,7 +26,7 @@ ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
 TAG="${TAG:-$(date +%Y%m%d-%H%M%S)}"
 
 passo() { echo; echo "=====> $*"; }
-ja()    { echo "       já existe: $*"; }
+ja()    { echo "       já existe: $*" >&2; }
 erro()  { echo; echo "!! $*"; exit 1; }
 
 [ -z "$PROJECT" ] || [ "$PROJECT" = "(unset)" ] &&
@@ -50,7 +50,7 @@ if [ "$(gcloud billing projects describe "$PROJECT" --format='value(billingEnabl
 fi
 gcloud services enable run.googleapis.com sqladmin.googleapis.com \
   artifactregistry.googleapis.com secretmanager.googleapis.com \
-  cloudbuild.googleapis.com --quiet
+  cloudbuild.googleapis.com storage.googleapis.com --quiet
 
 # ------------------------------------------------------- Artifact Registry
 passo "Artifact Registry"
@@ -91,7 +91,7 @@ segredo() {
     printf '%s' "$valor" | gcloud secrets create "$nome" --data-file=- --quiet
   fi
 }
-nova_senha() { openssl rand -base64 24 | tr -d '/+=\n' | head -c 24; }
+nova_senha() { openssl rand -base64 24 | tr -d '/+=\n' | cut -c1-24; }
 
 segredo db-cards-password    "$(nova_senha)"
 segredo db-expenses-password "$(nova_senha)"
@@ -130,6 +130,10 @@ conta() {
 SA_CARDS=$(conta sd-cards)
 SA_EXPENSES=$(conta sd-expenses)
 SA_GATEWAY=$(conta sd-gateway)
+# O frontend serve arquivos e não acessa nada do projeto, mas ganha uma conta
+# própria mesmo assim: a padrão do Compute só existe se a API do Compute
+# Engine já tiver sido ligada, e num projeto novo ela não foi.
+SA_WEB=$(conta sd-web)
 
 papel() {
   gcloud projects add-iam-policy-binding "$PROJECT" \
@@ -219,6 +223,7 @@ docker push -q "${IMAGEM}/web:${TAG}" >/dev/null
 gcloud run deploy web \
   --image="${IMAGEM}/web:${TAG}" \
   --region="$REGION" --platform=managed \
+  --service-account="$SA_WEB" \
   --allow-unauthenticated \
   --set-env-vars="GATEWAY_URL=${URL_GATEWAY},GATEWAY_HOST=${URL_GATEWAY#https://}" \
   --min-instances=0 --max-instances=4 --memory=256Mi \

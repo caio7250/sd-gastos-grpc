@@ -28,8 +28,22 @@ gcloud storage buckets add-iam-policy-binding "$BUCKET" \
   --member="serviceAccount:${SA_SQL}" --role=roles/storage.objectViewer --quiet >/dev/null
 
 echo "       aplicando o esquema"
-gcloud sql import sql "$SQL_INSTANCE" "$BUCKET/schema.sql" \
-  --database="$DB_NAME" --quiet
+# A permissão recém-concedida leva alguns segundos para valer em todo lugar, e
+# a importação falha com 403 enquanto isso. Tentar de novo sai mais barato que
+# mandar alguém rodar o script outra vez.
+for tentativa in 1 2 3 4 5; do
+  if gcloud sql import sql "$SQL_INSTANCE" "$BUCKET/schema.sql" \
+       --database="$DB_NAME" --quiet; then
+    break
+  fi
+  [ "$tentativa" = "5" ] && {
+    echo "!! a importação do esquema falhou cinco vezes" >&2
+    gcloud storage rm --recursive "$BUCKET" --quiet >/dev/null 2>&1 || true
+    exit 1
+  }
+  echo "       tentativa $tentativa falhou; esperando 15s"
+  sleep 15
+done
 
 gcloud storage rm --recursive "$BUCKET" --quiet >/dev/null 2>&1 || true
 echo "       esquema aplicado e bucket temporário removido"
