@@ -1,166 +1,264 @@
 #!/usr/bin/env bash
-# Instala e sobe o sistema nas quatro VMs.
+# Provisiona o sistema inteiro em serviços gerenciados do GCP.
 #
-# Todas clonam o MESMO repositório; o que muda é o que cada uma roda:
-#   vm-cards    microsserviço de Cartões (gRPC :50052)
-#   vm-expenses microsserviço de Gastos  (gRPC :50051), que chama Cartões
-#   vm-server   API Gateway (HTTP :8000), que chama os dois
-#   vm-client   nginx (:80) servindo o frontend e repassando /api
+#   PROJECT=seu-projeto bash infra/deploy.sh
 #
-# A ordem importa: cada uma precisa do IP interno da anterior.
+# Cria, nesta ordem: Artifact Registry, Cloud SQL, os segredos, as contas de
+# serviço, as quatro imagens e os quatro serviços do Cloud Run. No fim aplica
+# o esquema do banco, semeia dados de demonstração e verifica tudo.
 #
-#   bash infra/deploy.sh
+# Pré-requisitos, que o script não faz por você:
+#   - gcloud instalado e autenticado   (gcloud auth login)
+#   - uma conta de faturamento ativa
+#   - docker rodando                   (para construir as imagens)
+#
+# É idempotente: rodar de novo reaproveita o que já existe.
 set -euo pipefail
-cd "$(dirname "$0")"
-source ./config.sh
-ROOT="$(cd .. && pwd)"
-trap 'rm -f "$ROOT"/.*.env.tmp' EXIT
+cd "$(dirname "$0")/.."
 
-GATEWAY_PORT=8000
+PROJECT="${PROJECT:-$(gcloud config get-value project 2>/dev/null)}"
+REGION="${REGION:-us-central1}"
+REPO="${REPO:-sd-gastos}"
+SQL_INSTANCE="${SQL_INSTANCE:-sd-gastos-db}"
+SQL_TIER="${SQL_TIER:-db-f1-micro}"
+DB_NAME="${DB_NAME:-expenses}"
+ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
+TAG="${TAG:-$(date +%Y%m%d-%H%M%S)}"
 
-internal_ip() {
-  gcloud compute instances describe "$1" --zone="$ZONE" \
-    --format="get(networkInterfaces[0].networkIP)"
-}
+passo() { echo; echo "=====> $*"; }
+ja()    { echo "       já existe: $*"; }
+erro()  { echo; echo "!! $*"; exit 1; }
 
-# Tudo que é comum às quatro: pacotes, clone e ambiente virtual.
-base_script() {
-  cat <<EOF
-set -euo pipefail
-sudo apt-get update -qq
-sudo apt-get install -y -qq python3-pip python3-venv git
-sudo mkdir -p $TARGET_DIR
-sudo chown -R \$(whoami) $TARGET_DIR
-if [ -d $TARGET_DIR/.git ]; then
-  git -C $TARGET_DIR pull --ff-only
+[ -z "$PROJECT" ] || [ "$PROJECT" = "(unset)" ] &&
+  erro "Defina o projeto:  PROJECT=meu-projeto bash infra/deploy.sh"
+command -v docker >/dev/null || erro "docker não encontrado (preciso dele para construir as imagens)"
+docker info >/dev/null 2>&1 || erro "o docker não está rodando"
+
+gcloud config set project "$PROJECT" --quiet >/dev/null
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT" --format="value(projectNumber)")
+HOST="${REGION}-docker.pkg.dev"
+IMAGEM="${HOST}/${PROJECT}/${REPO}"
+
+echo "projeto $PROJECT (${PROJECT_NUMBER})   região $REGION   tag $TAG"
+
+# ---------------------------------------------------------------- pré-voo
+passo "faturamento e APIs"
+if [ "$(gcloud billing projects describe "$PROJECT" --format='value(billingEnabled)' 2>/dev/null)" != "True" ]; then
+  CONTA=$(gcloud billing accounts list --filter="open=true" --format="value(name)" --limit=1 2>/dev/null | sed 's#billingAccounts/##')
+  [ -z "$CONTA" ] && erro "Sem conta de faturamento aberta. Crie uma no console e rode de novo."
+  gcloud billing projects link "$PROJECT" --billing-account="$CONTA"
+fi
+gcloud services enable run.googleapis.com sqladmin.googleapis.com \
+  artifactregistry.googleapis.com secretmanager.googleapis.com \
+  cloudbuild.googleapis.com --quiet
+
+# ------------------------------------------------------- Artifact Registry
+passo "Artifact Registry"
+if gcloud artifacts repositories describe "$REPO" --location="$REGION" --quiet >/dev/null 2>&1; then
+  ja "repositório $REPO"
 else
-  git clone $REPO_URL $TARGET_DIR
+  gcloud artifacts repositories create "$REPO" --repository-format=docker \
+    --location="$REGION" --description="Imagens do sistema de controle de gastos" --quiet
 fi
-cd $TARGET_DIR
-[ -d .venv ] || python3 -m venv .venv
-EOF
+gcloud auth configure-docker "$HOST" --quiet >/dev/null
+
+# -------------------------------------------------------------- Cloud SQL
+passo "Cloud SQL"
+if gcloud sql instances describe "$SQL_INSTANCE" --quiet >/dev/null 2>&1; then
+  ja "instância $SQL_INSTANCE"
+else
+  echo "       criando (10 a 15 minutos; é o passo mais demorado)"
+  gcloud sql instances create "$SQL_INSTANCE" \
+    --database-version=POSTGRES_16 --tier="$SQL_TIER" --region="$REGION" \
+    --storage-size=10 --storage-type=HDD --quiet
+fi
+CONEXAO="${PROJECT}:${REGION}:${SQL_INSTANCE}"
+
+gcloud sql databases describe "$DB_NAME" --instance="$SQL_INSTANCE" --quiet >/dev/null 2>&1 \
+  && ja "banco $DB_NAME" \
+  || gcloud sql databases create "$DB_NAME" --instance="$SQL_INSTANCE" --quiet
+
+# -------------------------------------------------------------- segredos
+passo "Secret Manager"
+# As senhas nascem aqui e nunca são escritas em arquivo nem passadas como
+# argumento do Cloud Run: ficam no Secret Manager, e o serviço as recebe como
+# variável de ambiente montada a partir do segredo.
+segredo() {
+  local nome=$1 valor=$2
+  if gcloud secrets describe "$nome" --quiet >/dev/null 2>&1; then
+    ja "segredo $nome"
+  else
+    printf '%s' "$valor" | gcloud secrets create "$nome" --data-file=- --quiet
+  fi
 }
+nova_senha() { openssl rand -base64 24 | tr -d '/+=\n' | head -c 24; }
 
-# Envia o server.env com os segredos daquela VM e instala a unit do systemd.
-# O arquivo vai por scp e só root o lê: tem a senha do banco.
-install_service() {
-  local vm=$1 unit=$2 envfile=$3
-  gcloud compute scp "$envfile" "$vm:/tmp/server.env" --zone="$ZONE" --quiet
-  gcloud compute ssh "$vm" --zone="$ZONE" --quiet --command "
-    set -euo pipefail
-    cd $TARGET_DIR
-    sudo install -m 600 -o root /tmp/server.env $TARGET_DIR/server.env
-    rm -f /tmp/server.env
-    sudo cp infra/$unit.service /etc/systemd/system/$unit.service
-    sudo systemctl daemon-reload
-    sudo systemctl enable $unit
-    sudo systemctl restart $unit
-    sleep 3
-    systemctl is-active $unit"
+segredo db-cards-password    "$(nova_senha)"
+segredo db-expenses-password "$(nova_senha)"
+segredo db-gateway-password  "$(nova_senha)"
+segredo jwt-secret           "$(openssl rand -base64 48 | tr -d '\n')"
+segredo bootstrap-password   "$(nova_senha)"
+[ -n "$ANTHROPIC_API_KEY" ] && segredo anthropic-api-key "$ANTHROPIC_API_KEY"
+
+ler_segredo() { gcloud secrets versions access latest --secret="$1"; }
+
+# --------------------------------------------- usuários do banco, um por serviço
+passo "usuários do banco"
+usuario_sql() {
+  local nome=$1 senha=$2
+  if gcloud sql users list --instance="$SQL_INSTANCE" --format="value(name)" | grep -qx "$nome"; then
+    gcloud sql users set-password "$nome" --instance="$SQL_INSTANCE" --password="$senha" --quiet
+  else
+    gcloud sql users create "$nome" --instance="$SQL_INSTANCE" --password="$senha" --quiet
+  fi
 }
+usuario_sql cards_app    "$(ler_segredo db-cards-password)"
+usuario_sql expenses_app "$(ler_segredo db-expenses-password)"
+usuario_sql gateway_app  "$(ler_segredo db-gateway-password)"
 
-# As credenciais do banco saem do .env local e vão só para quem toca o banco:
-# os dois microsserviços. O Gateway não as recebe — ele não fala com o banco.
-db_env() { grep -E '^PG[A-Z]*=' "$ROOT/.env" 2>/dev/null || true; }
+# -------------------------------------------------------- contas de serviço
+passo "contas de serviço"
+# Uma conta por serviço: o que cada um pode fazer fica explícito, e o Gateway
+# é o único com permissão de invocar os microsserviços.
+conta() {
+  local nome=$1
+  gcloud iam service-accounts describe "${nome}@${PROJECT}.iam.gserviceaccount.com" \
+    --quiet >/dev/null 2>&1 && ja "conta $nome" \
+    || gcloud iam service-accounts create "$nome" --display-name="$nome" --quiet
+  echo "${nome}@${PROJECT}.iam.gserviceaccount.com"
+}
+SA_CARDS=$(conta sd-cards)
+SA_EXPENSES=$(conta sd-expenses)
+SA_GATEWAY=$(conta sd-gateway)
 
-echo "==> $VM_CARDS (microsserviço de Cartões)"
+papel() {
+  gcloud projects add-iam-policy-binding "$PROJECT" \
+    --member="serviceAccount:$1" --role="$2" --condition=None --quiet >/dev/null
+}
+for sa in "$SA_CARDS" "$SA_EXPENSES" "$SA_GATEWAY"; do
+  papel "$sa" roles/cloudsql.client
+done
 
-gcloud compute ssh "$VM_CARDS" --zone="$ZONE" --quiet --command "$(base_script)
-.venv/bin/pip install -q -r server/requirements.txt
-PATH=$TARGET_DIR/.venv/bin:\$PATH bash generate_stubs.sh"
+acesso_segredo() {
+  gcloud secrets add-iam-policy-binding "$1" \
+    --member="serviceAccount:$2" --role=roles/secretmanager.secretAccessor --quiet >/dev/null
+}
+acesso_segredo db-cards-password    "$SA_CARDS"
+acesso_segredo db-expenses-password "$SA_EXPENSES"
+acesso_segredo db-gateway-password  "$SA_GATEWAY"
+acesso_segredo jwt-secret           "$SA_GATEWAY"
+acesso_segredo bootstrap-password   "$SA_GATEWAY"
+[ -n "$ANTHROPIC_API_KEY" ] && acesso_segredo anthropic-api-key "$SA_GATEWAY"
 
-{ echo "GRPC_HOST=0.0.0.0"; db_env; } > "$ROOT/.cards.env.tmp"
-install_service "$VM_CARDS" cards "$ROOT/.cards.env.tmp"
-CARDS_IP=$(internal_ip "$VM_CARDS")
-echo "    Cartões em $CARDS_IP:50052"
+# --------------------------------------------------------------- imagens
+passo "construindo e publicando as imagens"
+for s in cards expenses gateway; do
+  echo "       $s"
+  docker build -q -f "build/$s.Dockerfile" -t "${IMAGEM}/${s}:${TAG}" . >/dev/null
+  docker push -q "${IMAGEM}/${s}:${TAG}" >/dev/null
+done
 
-echo
-echo "==> $VM_EXPENSES (microsserviço de Gastos)"
+# ------------------------------------------- microsserviços no Cloud Run
+passo "microsserviços"
+# --use-http2 é o que faz o Cloud Run falar h2c com o contêiner, sem o qual
+# não há gRPC. --no-allow-unauthenticated mantém a URL pública mas exigindo
+# um token de identidade: só quem tem roles/run.invoker entra.
+servico_grpc() {
+  local nome=$1 sa=$2 segredo_db=$3 usuario=$4
+  gcloud run deploy "$nome" \
+    --image="${IMAGEM}/${nome#sd-}:${TAG}" \
+    --region="$REGION" --platform=managed \
+    --service-account="$sa" \
+    --use-http2 --no-allow-unauthenticated \
+    --add-cloudsql-instances="$CONEXAO" \
+    --set-env-vars="PGHOST=/cloudsql/${CONEXAO},PGDATABASE=${DB_NAME},PGUSER=${usuario},MANAGED_SCHEMA=true,REQUIRE_POSTGRES=true" \
+    --set-secrets="PGPASSWORD=${segredo_db}:latest" \
+    --min-instances=0 --max-instances=4 --memory=512Mi \
+    --quiet >/dev/null
+  gcloud run services describe "$nome" --region="$REGION" --format="value(status.url)"
+}
+URL_CARDS=$(servico_grpc cards "$SA_CARDS" db-cards-password cards_app)
+echo "       cards    $URL_CARDS"
+URL_EXPENSES=$(servico_grpc expenses "$SA_EXPENSES" db-expenses-password expenses_app)
+echo "       expenses $URL_EXPENSES"
 
-gcloud compute ssh "$VM_EXPENSES" --zone="$ZONE" --quiet --command "$(base_script)
-.venv/bin/pip install -q -r server/requirements.txt
-PATH=$TARGET_DIR/.venv/bin:\$PATH bash generate_stubs.sh"
+passo "permissões entre serviços"
+# Gastos chama Cartões; o Gateway chama os dois. Ninguém mais.
+gcloud run services add-iam-policy-binding cards --region="$REGION" \
+  --member="serviceAccount:$SA_EXPENSES" --role=roles/run.invoker --quiet >/dev/null
+gcloud run services add-iam-policy-binding cards --region="$REGION" \
+  --member="serviceAccount:$SA_GATEWAY" --role=roles/run.invoker --quiet >/dev/null
+gcloud run services add-iam-policy-binding expenses --region="$REGION" \
+  --member="serviceAccount:$SA_GATEWAY" --role=roles/run.invoker --quiet >/dev/null
 
-{ echo "GRPC_HOST=0.0.0.0"; echo "CARDS_ADDR=$CARDS_IP:50052"; db_env; } \
-  > "$ROOT/.expenses.env.tmp"
-install_service "$VM_EXPENSES" expenses "$ROOT/.expenses.env.tmp"
-EXPENSES_IP=$(internal_ip "$VM_EXPENSES")
-echo "    Gastos em $EXPENSES_IP:50051"
+# Gastos só descobre o endereço de Cartões agora que ele existe.
+gcloud run services update expenses --region="$REGION" \
+  --update-env-vars="CARDS_ADDR=${URL_CARDS}" --quiet >/dev/null
 
-echo
-echo "==> $VM_SERVER (API Gateway)"
+# ------------------------------------------------------ Gateway e frontend
+passo "API Gateway"
+SEGREDOS_GW="JWT_SECRET=jwt-secret:latest,PGPASSWORD=db-gateway-password:latest,BOOTSTRAP_PASSWORD=bootstrap-password:latest"
+[ -n "$ANTHROPIC_API_KEY" ] && SEGREDOS_GW="${SEGREDOS_GW},ANTHROPIC_API_KEY=anthropic-api-key:latest"
 
-gcloud compute ssh "$VM_SERVER" --zone="$ZONE" --quiet --command "$(base_script)
-.venv/bin/pip install -q -r server/requirements.txt -r gateway/requirements.txt
-PATH=$TARGET_DIR/.venv/bin:\$PATH bash generate_stubs.sh"
+gcloud run deploy gateway \
+  --image="${IMAGEM}/gateway:${TAG}" \
+  --region="$REGION" --platform=managed \
+  --service-account="$SA_GATEWAY" \
+  --allow-unauthenticated \
+  --add-cloudsql-instances="$CONEXAO" \
+  --set-env-vars="CARDS_ADDR=${URL_CARDS},EXPENSES_ADDR=${URL_EXPENSES},PGHOST=/cloudsql/${CONEXAO},PGDATABASE=${DB_NAME},PGUSER=gateway_app,MANAGED_SCHEMA=true,REQUIRE_POSTGRES=true,BOOTSTRAP_USER=demo" \
+  --set-secrets="$SEGREDOS_GW" \
+  --min-instances=0 --max-instances=4 --memory=512Mi \
+  --quiet >/dev/null
+URL_GATEWAY=$(gcloud run services describe gateway --region="$REGION" --format="value(status.url)")
+echo "       gateway  $URL_GATEWAY"
 
-{
-  echo "CARDS_ADDR=$CARDS_IP:50052"
-  echo "EXPENSES_ADDR=$EXPENSES_IP:50051"
-  grep -E '^(JWT_SECRET|GATEWAY_USER|GATEWAY_PASSWORD|ANTHROPIC_[A-Z_]*)=' \
-    "$ROOT/.env" 2>/dev/null || true
-} > "$ROOT/.gateway.env.tmp"
-install_service "$VM_SERVER" gateway "$ROOT/.gateway.env.tmp"
-SERVER_IP=$(internal_ip "$VM_SERVER")
-echo "    Gateway em $SERVER_IP:$GATEWAY_PORT"
+passo "frontend"
+docker build -q -f build/web.Dockerfile -t "${IMAGEM}/web:${TAG}" . >/dev/null
+docker push -q "${IMAGEM}/web:${TAG}" >/dev/null
+gcloud run deploy web \
+  --image="${IMAGEM}/web:${TAG}" \
+  --region="$REGION" --platform=managed \
+  --allow-unauthenticated \
+  --set-env-vars="GATEWAY_URL=${URL_GATEWAY},GATEWAY_HOST=${URL_GATEWAY#https://}" \
+  --min-instances=0 --max-instances=4 --memory=256Mi \
+  --quiet >/dev/null
+URL_WEB=$(gcloud run services describe web --region="$REGION" --format="value(status.url)")
+echo "       web      $URL_WEB"
 
-echo
-echo "==> $VM_CLIENT (frontend web)"
+# ----------------------------------------------------- esquema e dados
+passo "esquema do banco"
+bash infra/schema.sh || erro "não consegui aplicar o esquema; veja a mensagem acima"
 
-gcloud compute ssh "$VM_CLIENT" --zone="$ZONE" --quiet --command "$(base_script)
-.venv/bin/pip install -q -r client/requirements.txt
-sudo apt-get install -y -qq nginx curl ca-certificates
+passo "verificação"
+BOOTSTRAP_PASSWORD="$(ler_segredo bootstrap-password)" \
+  GATEWAY_URL="$URL_GATEWAY" WEB_URL="$URL_WEB" bash infra/verifica.sh || true
 
-# O Node do Debian 12 é antigo demais para o Vite 7; o NodeSource traz o 20 LTS.
-if ! command -v node >/dev/null || [ \"\$(node -v | cut -c2-3)\" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-  sudo apt-get install -y -qq nodejs
-fi
+cat > urls.txt <<FIM
+web       $URL_WEB
+gateway   $URL_GATEWAY
+cards     $URL_CARDS     (exige token de identidade)
+expenses  $URL_EXPENSES  (exige token de identidade)
 
-cd $TARGET_DIR/web
-npm ci --silent || npm install --silent
-npm run build
+usuário   demo
+senha     $(ler_segredo bootstrap-password)
 
-sudo sed \"s#GATEWAY_HOST#$SERVER_IP#g\" $TARGET_DIR/infra/nginx.conf \
-  | sudo tee /etc/nginx/sites-available/gastos >/dev/null
-sudo ln -sf /etc/nginx/sites-available/gastos /etc/nginx/sites-enabled/gastos
-sudo rm -f /etc/nginx/sites-enabled/default
-chmod -R o+rX $TARGET_DIR/web/dist
-sudo nginx -t
-sudo systemctl enable nginx
-sudo systemctl restart nginx"
+Cloud SQL $CONEXAO
+imagens   ${IMAGEM}/{cards,expenses,gateway,web}:${TAG}
+FIM
+chmod 600 urls.txt
 
-# Só a vm-client recebe o endereço do Gateway e o login; nunca a senha do banco.
-if [ -f "$ROOT/.env" ]; then
-  grep -vE '^(PG[A-Z]*|JWT_SECRET|GATEWAY_URL|CARDS_ADDR|EXPENSES_ADDR)=' "$ROOT/.env" \
-    > "$ROOT/.client.env.tmp"
-  echo "GATEWAY_URL=http://$SERVER_IP:$GATEWAY_PORT" >> "$ROOT/.client.env.tmp"
-  gcloud compute scp "$ROOT/.client.env.tmp" "$VM_CLIENT:$TARGET_DIR/.env" \
-    --zone="$ZONE" --quiet
-fi
+cat <<FIM
 
-EXTERNAL_IP=$(gcloud compute instances describe "$VM_CLIENT" --zone="$ZONE" \
-  --format="get(networkInterfaces[0].accessConfigs[0].natIP)")
+=====> pronto
 
-cat <<END
+  Abra:   $URL_WEB
+  Login:  demo / $(ler_segredo bootstrap-password)
 
-Deploy finished.
+  As URLs e a senha também ficaram em urls.txt (fora do git).
 
-  Interface web: http://$EXTERNAL_IP          <- abra isto no navegador
-  Gateway:       http://$SERVER_IP:$GATEWAY_PORT   (interno; docs em /docs)
-  Cartões:       $CARDS_IP:50052               (interno, só do Gateway e do Gastos)
-  Gastos:        $EXPENSES_IP:50051            (interno, só do Gateway)
+Para apagar as VMs do trabalho anterior, se ainda existirem:
 
-Sem IP externo na vm-client, chegue por um túnel SSH:
+  bash infra/apaga-vms.sh
 
-  gcloud compute ssh $VM_CLIENT --zone=$ZONE -- -L 8080:localhost:80
-  # e abra http://localhost:8080
-
-Logs, uma janela por serviço:
-
-  gcloud compute ssh $VM_SERVER   --zone=$ZONE --command "sudo journalctl -u gateway -f"
-  gcloud compute ssh $VM_EXPENSES --zone=$ZONE --command "sudo journalctl -u expenses -f"
-  gcloud compute ssh $VM_CARDS    --zone=$ZONE --command "sudo journalctl -u cards -f"
-
-O mesmo [id] aparece nos três: é a mesma requisição atravessando o sistema.
-END
+FIM

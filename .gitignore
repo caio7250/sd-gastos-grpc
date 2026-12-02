@@ -27,3 +27,6 @@ server.env
 
 # Gerado pelo provision_gcp.sh (contém senhas)
 credenciais.txt
+
+# Gerado pelo infra/deploy.sh (contém a senha inicial)
+urls.txt
